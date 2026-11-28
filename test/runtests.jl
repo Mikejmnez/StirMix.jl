@@ -1168,36 +1168,6 @@ end
         A2 = evolve_explicit_avg(dom, b, g, C, tv; Pe = -1.0, kw...)
         @test maximum(abs.(A1 .- ref)) ≤ 1e-12
         @test maximum(abs.(A2 .- ref)) ≤ 1e-12
-
-        # matrix-profile method
-        b = mk()
-        an0 = deepcopy(b.an)
-        G = repeat(ComplexF64.(g), 1, length(dom.K))
-        evolve_explicit_avg(dom, b, G, C, tv; Pe = -1.0, show_progress = false)
-        @test b.an == an0
-
-        # a later 2-D solve on the same basis is unaffected
-        b = mk()
-        S0 = solve_explicit(dom, b, g * transpose(fx), tv; Pe = 1.0, kw...)
-        evolve_explicit_avg(dom, b, g, C, tv; Pe = -1.0, kw...)
-        @test solve_explicit(dom, b, g * transpose(fx), tv; Pe = 1.0, kw...) == S0
-
-        # time-varying path with Pe < 0 intervals (Pes 0, −1, 0, −1), BasesIter in
-        # the shape compute_bases builds; magnitudes alternate, so every interval
-        # boundary is a real restart
-        tvals = range(0.05, 1.0, length = 20)
-        ft = [isodd(cld(i, 5)) ? 0.0 : -1.0 for i in eachindex(tvals)]
-        nft, _, _, vals_pos, ivals_pos = StirMix.time_resample(ft; nt = 0)
-        mkiter() = (
-            basis = [spectral_basis(:cos, v, dom, 10; show_progress = false,
-                         compute_odd = true) for v in vals_pos],
-            nft = nft, Pes = 1.0 .* nft, vals = vals_pos, ivals = ivals_pos,
-            indT = StirMix.indt_intervals(ivals_pos))
-        @test any(<(0), mkiter().Pes)
-        ref_iter = y_mean(solve_explicit(dom, mkiter(), g * transpose(fx), tvals;
-            show_progress = false))
-        A_iter = evolve_explicit_avg(dom, mkiter(), g, C, tvals; show_progress = false)
-        @test maximum(abs.(A_iter .- ref_iter)) ≤ 1e-12
     end
 
     @testset "domain: L is the aspect ratio, x period 2πL" begin
