@@ -214,7 +214,6 @@ function prepare_mode_data_avg(dom::Domain, Ak::Vector{Any}, avals::Vector{Any},
         Ak0 = Ak[k]
         Akk = conj_spectrum ? conj.(Ak0) : Ak0
 
-        # conjugate a copy: basis.an holds the Pe > 0 spectrum for both signs (BUG-007)
         ank = conj_spectrum ? conj(avals[k]) : avals[k]
 
         Nn = length(ank)
@@ -253,7 +252,6 @@ function prepare_mode_data_avg(dom::Domain, Ak::Vector{Any}, avals::Vector{Any},
         Ak0 = Ak[k]
         Akk = conj_spectrum ? conj.(Ak0) : Ak0
 
-        # conjugate a copy: basis.an holds the Pe > 0 spectrum for both signs (BUG-007)
         ank = conj_spectrum ? conj(avals[k]) : avals[k]
 
         Nn = length(ank)
