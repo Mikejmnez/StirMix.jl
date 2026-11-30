@@ -44,10 +44,10 @@ identical to calling the single-basis method directly with `bases.basis[1]`.
 """
 function identical_bases_iter(
         U, dom, Pe::Real, ft::Vector{Float64}, Ns::Integer; nt::Integer = 1)
-    nft, _, _, vals_pos, ivals_pos = StirMix.time_resample(ft; nt = nt)
+    nft, _, ivals, vals_pos, ivals_pos = StirMix.time_resample(ft; nt = nt)
     basis = [spectral_basis(U, Pe, dom, Ns; show_progress = false) for _ in vals_pos]
     Pes = fill(Float64(Pe), length(nft))
-    indT = StirMix.indt_intervals(ivals_pos)
+    indT = StirMix.indt_intervals(ivals)
     return (basis = basis, nft = nft, Pes = Pes,
         vals = vals_pos, ivals = ivals_pos, indT = indT)
 end
@@ -1098,6 +1098,57 @@ end
                 @test maximum(abs.(T_avg .- y_mean)) ≤ 1e-12
             end
         end
+    end
+
+    @testset "averaged solve leaves the basis unchanged (BUG-007)" begin
+        # For Pe < 0 the averaged solve uses conj(basis.an); it must not write that
+        # back into the basis, which holds the Pe > 0 spectrum for both signs.
+        dom = domain(0.5, 1, 8, 50)
+        mk() = spectral_basis(:cos, 1.0, dom, 10; show_progress = false,
+            compute_odd = true)
+        C = zeros(ComplexF64, length(dom.K))
+        C[2] = 0.5 + 0.5im
+        fx = StirMix.reconstruct_from_complex_coeffs(dom.x, 2π * dom.K, C)
+        g = @. exp(-((dom.y - 2.4)^2) / 0.8)
+        tv = [0.1, 0.5]
+        kw = (; show_progress = false, parallel = false)
+        y_mean(T) = dropdims(sum(T; dims = 2); dims = 2) ./ length(dom.y)
+
+        ref = y_mean(solve_explicit(dom, mk(), g * transpose(fx), tv; Pe = -1.0, kw...))
+        b = mk()
+        an0 = deepcopy(b.an)
+        A1 = evolve_explicit_avg(dom, b, g, C, tv; Pe = -1.0, kw...)
+        @test b.an == an0
+        A2 = evolve_explicit_avg(dom, b, g, C, tv; Pe = -1.0, kw...)
+        @test maximum(abs.(A1 .- ref)) ≤ 1e-12
+        @test maximum(abs.(A2 .- ref)) ≤ 1e-12
+    end
+
+    @testset "BasesIter splits intervals on a sign reversal (BUG-008)" begin
+        # a ±1 square wave flips sign at constant magnitude; each run must be
+        # evolved with its own sign, as hand-chained solves at Pe = ±1 do
+        dom = domain(0.5, 1, 8, 50)
+        tvals = range(0.05, 1.0, length = 20)
+        ft = [isodd(cld(i, 5)) ? 1.0 : -1.0 for i in eachindex(tvals)]
+        bases, _ = capture_stderr(() -> StirMix.compute_bases(
+            :cos, dom, 1.0, ft, 10; nt = 1))
+        @test bases.indT == [(1, 5), (6, 10), (11, 15), (16, 20)]
+
+        Lx = dom.x[end] - dom.x[1] + dom.x[2] - dom.x[1]
+        T0 = exp.(-((dom.y .- π) .^ 2) ./ 0.8) * transpose(cos.(2π .* dom.x ./ Lx))
+        b = spectral_basis(:cos, 1.0, dom, 10; show_progress = false)
+        ref = zeros(length(tvals), size(T0)...)
+
+        # Manually construct the piece-wise evolution for comparison
+        Tj, t0 = T0, 0.0
+        for (i1, i2) in [(1, 5), (6, 10), (11, 15), (16, 20)]
+            Tn = solve_explicit(dom, b, Tj, collect(tvals[i1:i2]) .- t0;
+                Pe = ft[i1], show_progress = false)
+            ref[i1:i2, :, :] .= Tn
+            Tj, t0 = Tn[end, :, :], tvals[i2]
+        end
+        T = solve_explicit(dom, bases, T0, tvals; show_progress = false)
+        @test maximum(abs.(T .- ref)) ≤ 1e-12
     end
 
     @testset "domain: L is the aspect ratio, x period 2πL" begin

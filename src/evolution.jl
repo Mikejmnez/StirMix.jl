@@ -214,8 +214,7 @@ function prepare_mode_data_avg(dom::Domain, Ak::Vector{Any}, avals::Vector{Any},
         Ak0 = Ak[k]
         Akk = conj_spectrum ? conj.(Ak0) : Ak0
 
-        ank = avals[k]
-        conj_spectrum && conj!(ank)
+        ank = conj_spectrum ? conj(avals[k]) : avals[k]
 
         Nn = length(ank)
         Kk = 2π * dom.K[k]
@@ -253,8 +252,7 @@ function prepare_mode_data_avg(dom::Domain, Ak::Vector{Any}, avals::Vector{Any},
         Ak0 = Ak[k]
         Akk = conj_spectrum ? conj.(Ak0) : Ak0
 
-        ank = avals[k]
-        conj_spectrum && conj!(ank)
+        ank = conj_spectrum ? conj(avals[k]) : avals[k]
 
         Nn = length(ank)
         Kk = 2π * dom.K[k]
