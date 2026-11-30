@@ -1,3 +1,14 @@
+# y coefficients of x-mode k: the same vector for every k, or column k of a matrix
+_mode_column(γ::AbstractVector, ::Integer) = γ
+_mode_column(γ::AbstractMatrix, k::Integer) = γ[:, k]
+
+@inline _even_plus_odd(f, ::Nothing, iy) = f[iy]
+@inline _even_plus_odd(f, f_o, iy) = f[iy] + f_o[iy]
+@inline _rmul(x, ::Nothing) = x
+@inline _rmul(x, a) = x * a
+@inline _lmul(::Nothing, x) = x
+@inline _lmul(a, x) = a * x
+
 @inline function _irfft_self_conjugate_mode(k::Integer, nx::Integer)
     m = k - 1
     return m == 0 || (iseven(nx) && m == nx ÷ 2)
@@ -10,10 +21,6 @@ function _require_basis_odd_coefficients(basis)
     return nothing
 end
 
-# y coefficients of x-mode k: the same vector for every k, or column k of a matrix
-_mode_column(γ::AbstractVector, ::Integer) = γ
-_mode_column(γ::AbstractMatrix, k::Integer) = γ[:, k]
-
 # the domain the solve runs on, and its number of y points; a basis that uses the
 # even periodic extension needs the doubled y grid (same aspect ratio: dom.L, not
 # the grid period)
@@ -23,13 +30,7 @@ function _extended_domain(dom::Domain, basis::SpectralBasis)
     return domain(dom.L, dom.M, length(dom.x), ny), ny
 end
 
-# thread-safe progress advance; `advance(n)` moves the meter n steps
-struct _ProgressAdvance{P}
-    p::P
-    processed::Base.RefValue{Int}
-    lock::ReentrantLock
-end
-
+# advance the meter n steps (struct in types.jl)
 function (a::_ProgressAdvance)(n::Integer = 1)
     lock(a.lock) do
         a.processed[] += n
@@ -279,13 +280,6 @@ function _add_tail!(f, tail, t, Kk, fy)
 
     return nothing
 end
-
-@inline _even_plus_odd(f, ::Nothing, iy) = f[iy]
-@inline _even_plus_odd(f, f_o, iy) = f[iy] + f_o[iy]
-@inline _rmul(x, ::Nothing) = x
-@inline _rmul(x, a) = x * a
-@inline _lmul(::Nothing, x) = x
-@inline _lmul(a, x) = a * x
 
 # col[iy] = scale·(f + f_o)[iy]·phase, keeping only the real part for a
 # self-conjugate irfft mode; `nothing` for f_o, phase or scale skips that term

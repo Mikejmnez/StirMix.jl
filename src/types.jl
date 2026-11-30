@@ -44,6 +44,13 @@ struct AvgModeWork{T}
     e::Vector{T}
 end
 
+# thread-safe progress advance; `advance(n)` moves the meter n steps
+struct _ProgressAdvance{P}
+    p::P
+    processed::Base.RefValue{Int}
+    lock::ReentrantLock
+end
+
 const BasesIter = NamedTuple{
     (:basis, :nft, :Pes, :vals, :ivals, :indT),
     Tuple{Vector{SpectralBasis}, Vector{Float64}, Vector{Float64},
