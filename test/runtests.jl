@@ -3,72 +3,11 @@ using JLD2
 using Random
 using Test
 
-struct ProgressTestTimes{T}
-    values::Vector{T}
-    delay::Float64
-end
-
-ProgressTestTimes(values; delay = 0.12) = ProgressTestTimes(collect(values), delay)
-
-struct SparseTestEntries{T} <: AbstractVector{T}
-    len::Int
-    entries::Dict{Int, T}
-end
-
-Base.size(entries::SparseTestEntries) = (entries.len,)
-Base.IndexStyle(::Type{<:SparseTestEntries}) = IndexLinear()
-Base.getindex(entries::SparseTestEntries, i::Int) = entries.entries[i]
-Base.eachindex(entries::SparseTestEntries) = sort!(collect(keys(entries.entries)))
-
-Base.length(tvals::ProgressTestTimes) = length(tvals.values)
-
-function Base.iterate(tvals::ProgressTestTimes, state = 1)
-    state > length(tvals.values) && return nothing
-    sleep(tvals.delay)
-    return tvals.values[state], state + 1
-end
-
-"""
-    identical_bases_iter(U, dom, Pe, ft, Ns; nt=1)
-
-Build a `BasesIter`-shaped `NamedTuple` (see `StirMix.compute_bases`) whose
-`basis` entries are all constructed from the *same* `Pe`, regardless of how
-many distinct time-resampled levels `ft` has. Unlike `compute_bases`, which
-scales `Pe` by each distinct magnitude in `ft`, this keeps every basis (and
-every entry of `Pes`) identical to a plain `spectral_basis(U, Pe, dom, Ns)`.
-
-This lets tests exercise the `BasesIter`-driven dispatch path in
-`solve_explicit`/`evolve_explicit_avg` (interval lookup via `.indT`/`.ivals`,
-basis/Pe selection via `.basis`/`.Pes`) while asserting the result is
-identical to calling the single-basis method directly with `bases.basis[1]`.
-"""
-function identical_bases_iter(
-        U, dom, Pe::Real, ft::Vector{Float64}, Ns::Integer; nt::Integer = 1)
-    nft, _, ivals, vals_pos, ivals_pos = StirMix.time_resample(ft; nt = nt)
-    basis = [spectral_basis(U, Pe, dom, Ns; show_progress = false) for _ in vals_pos]
-    Pes = fill(Float64(Pe), length(nft))
-    indT = StirMix.indt_intervals(ivals)
-    return (basis = basis, nft = nft, Pes = Pes,
-        vals = vals_pos, ivals = ivals_pos, indT = indT)
-end
-
-function capture_stderr(f)
-    mktemp() do _, io
-        result = redirect_stdout(devnull) do
-            redirect_stderr(io) do
-                f()
-            end
-        end
-
-        flush(io)
-        seekstart(io)
-        return result, read(io, String)
-    end
-end
+include("helpers.jl")
+include("fixtures.jl")
 
 @testset "StirMix.jl" begin
-    # aspect ratio 1/2: x period π, the same grid and q values as before
-    dom = domain(0.5, 1, 8, 50)
+    dom = fixture(:dom)
     fy_odd = @. sin.(dom.y)
     fy_even = @. cos.(dom.y)
     Pe = 1.0
@@ -420,7 +359,7 @@ end
     @testset "averaged preparation reuses mixed spectral data" begin
         ccoeffs = ones(ComplexF64, length(dom.K))
 
-        basis = spectral_basis(:cos, Pe, dom, 10; show_progress = false)
+        basis = fixture(:cos)
         field = solve_explicit(dom, basis, fy_even, ccoeffs, [0.1];
             show_progress = false)
         @test size(field) == (1, length(dom.y), length(dom.x))
@@ -440,8 +379,7 @@ end
         tvals = [0.1, 0.2, 0.3]
         progress_tvals = ProgressTestTimes(tvals)
 
-        basis = spectral_basis(
-            :cos, Pe, dom, 10; precision_policy = :float64, show_progress = false)
+        basis = fixture(:cos)
         field = solve_explicit(dom, basis, fy_even, ccoeffs, tvals; show_progress = false)
         parallel_field = solve_explicit(dom, basis, fy_even, ccoeffs, tvals;
             parallel = true, show_progress = false)
@@ -499,8 +437,7 @@ end
 
     @testset "solve_explicit tvals type compatibility" begin
         ccoeffs = ones(ComplexF64, length(dom.K))
-        basis = spectral_basis(
-            :cos, Pe, dom, 10; precision_policy = :float64, show_progress = false)
+        basis = fixture(:cos)
 
         reference = solve_explicit(
             dom, basis, fy_even, ccoeffs, [0.1, 0.2, 0.3]; show_progress = false)
@@ -1001,17 +938,12 @@ end
     end
 
     @testset "2D IVP with time dependence but soln is y-averaged" begin
-        Pe = 100
-        dom = domain(200, 1, 2500, 250)
-
-        σ2_y0 = 1 / 10
-        g_c = @. exp(-(((dom.y - pi) / (2sqrt(2 * σ2_y0))) .^ 2))
-
-        tvals = range(0, 0.2, length = 10)
-        ft = sin.(5π .* tvals)
+        dom = fixture(:avg_dom)
+        g_c = fixture(:avg_g)
+        tvals = fixture(:avg_tvals)
 
         # identical (same-Pe) bases mimick the time-varying case
-        bases = identical_bases_iter(:cos, dom, Pe, ft, 100; nt = 0)
+        bases = fixture(:avg_cos_bases)
 
         # single mode in x
         ik = 2
@@ -1034,14 +966,11 @@ end
     end
 
     @testset "y-averaged yields exact result when using BasesIter" begin
-        Pe = 100
-        dom = domain(200, 1, 2500, 250)
-        σ2_y0 = 1 / 10
-        g_c = @. exp(-(((dom.y - pi) / (2sqrt(2 * σ2_y0))) .^ 2))
-        tvals = range(0, 0.2, length = 10)
-        ft = sin.(5π .* tvals)
+        dom = fixture(:avg_dom)
+        g_c = fixture(:avg_g)
+        tvals = fixture(:avg_tvals)
 
-        bases = identical_bases_iter(:cos, dom, Pe, ft, 100; nt = 0)
+        bases = fixture(:avg_cos_bases)
         @test length(bases.indT) > 1
 
         Cmodes = zeros(ComplexF64, length(dom.K))
@@ -1057,13 +986,11 @@ end
 
     @testset "y-averaged time-varying shear flows with an even-extension flow" begin
         Pe = 100
-        dom = domain(200, 1, 2500, 250)
-        σ2_y0 = 1 / 10
-        g_c = @. exp(-(((dom.y - pi) / (2sqrt(2 * σ2_y0))) .^ 2))
-        tvals = range(0, 0.2, length = 10)
-        ft = sin.(5π .* tvals)
+        dom = fixture(:avg_dom)
+        g_c = fixture(:avg_g)
+        tvals = fixture(:avg_tvals)
 
-        bases = identical_bases_iter(:linear, dom, Pe, ft, 100; nt = 0)
+        bases = identical_bases_iter(:linear, dom, Pe, fixture(:avg_ft), 100; nt = 0)
         @test length(bases.indT) > 1
 
         Cmodes = zeros(ComplexF64, length(dom.K))
@@ -1103,7 +1030,8 @@ end
     @testset "averaged solve leaves the basis unchanged (BUG-007)" begin
         # For Pe < 0 the averaged solve uses conj(basis.an); it must not write that
         # back into the basis, which holds the Pe > 0 spectrum for both signs.
-        dom = domain(0.5, 1, 8, 50)
+        # fresh bases (mk), not a fixture: the test checks that a basis is left unchanged
+        dom = fixture(:dom)
         mk() = spectral_basis(:cos, 1.0, dom, 10; show_progress = false,
             compute_odd = true)
         C = zeros(ComplexF64, length(dom.K))
@@ -1127,7 +1055,7 @@ end
     @testset "BasesIter splits intervals on a sign reversal (BUG-008)" begin
         # a ±1 square wave flips sign at constant magnitude; each run must be
         # evolved with its own sign, as hand-chained solves at Pe = ±1 do
-        dom = domain(0.5, 1, 8, 50)
+        dom = fixture(:dom)
         tvals = range(0.05, 1.0, length = 20)
         ft = [isodd(cld(i, 5)) ? 1.0 : -1.0 for i in eachindex(tvals)]
         bases, _ = capture_stderr(() -> StirMix.compute_bases(
@@ -1136,7 +1064,7 @@ end
 
         Lx = dom.x[end] - dom.x[1] + dom.x[2] - dom.x[1]
         T0 = exp.(-((dom.y .- π) .^ 2) ./ 0.8) * transpose(cos.(2π .* dom.x ./ Lx))
-        b = spectral_basis(:cos, 1.0, dom, 10; show_progress = false)
+        b = fixture(:cos)
         ref = zeros(length(tvals), size(T0)...)
 
         # Manually construct the piece-wise evolution for comparison
@@ -1433,12 +1361,11 @@ end
     end
 
     @testset "renewing_flows" begin
-        Pe, Ns, N = 10.0, 40, 16
-        rd = rot_domain(1, N, N)
+        N = 16   # as in the :square_* fixtures
+        rd = fixture(:square_rd)
         dom = rd.phys
-        b = spectral_basis(:cos, Pe, dom, Ns; show_progress = false, compute_odd = true)
-        b_rot = spectral_basis(:cos, Pe, rd, Ns; show_progress = false,
-            compute_odd = true)
+        b = fixture(:square_cos)
+        b_rot = fixture(:square_cos_rot)
 
         f0 = @. cos(2 * dom.x)
         g0 = ones(Float64, length(dom.y))
@@ -1474,7 +1401,7 @@ end
         @test T[7, :, :] == solve(dom, b, T[6, :, :], tv[7:7] .- tv[6])[1, :, :]
 
         # guards
-        rd2 = rot_domain(2, 2N, N)
+        rd2 = fixture(:square_rd2)
         @test_throws ArgumentError renewing_flows(rd2, b, b_rot,
             zeros(length(rd2.phys.y), length(rd2.phys.x)), tv; show_progress = false)
         @test_throws DimensionMismatch renewing_flows(
@@ -1491,9 +1418,9 @@ end
     end
 
     @testset "flow shift" begin
-        Pe, Ns, N = 10.0, 40, 16
+        Pe, Ns, N = 10.0, 40, 16   # as in the :square_* fixtures
         maxdiff(A, B) = maximum(abs.(A .- B))
-        rd = rot_domain(1, N, N)
+        rd = fixture(:square_rd)
         dom = rd.phys
         Δy = 2π / N
         tv = [0.02, 0.05]
@@ -1510,7 +1437,7 @@ end
         @test_throws ArgumentError StirMix._shift_steps(-0.1, dom.y)
         @test_throws ArgumentError StirMix._shift_steps(2π + 0.1, dom.y)
 
-        b = spectral_basis(:cos, Pe, dom, Ns; show_progress = false, compute_odd = true)
+        b = fixture(:square_cos)
         T0 = [exp(-((yy - 2.5)^2 + (xx - 0.7)^2) / 0.5) for yy in dom.y, xx in dom.x]
 
         # zero shift is unchanged; 2π is a zero shift
@@ -1546,8 +1473,7 @@ end
 
         # rotated method: shift π along x against a rotated basis built from
         # (1 + cos y)/2
-        b_rot = spectral_basis(:cos, Pe, rd, Ns; show_progress = false,
-            compute_odd = true)
+        b_rot = fixture(:square_cos_rot)
         b_rotπ = spectral_basis((1 .+ cos.(dom.y)) ./ 2, Pe, rd, Ns;
             show_progress = false, compute_odd = true)
         @test maxdiff(solve(rd, b_rot, T0, tv; shift = π), solve(rd, b_rotπ, T0, tv)) ≤
@@ -1596,7 +1522,7 @@ end
         @test_throws ArgumentError solve(dom, b, T0, tv; shift = -0.1)
         @test_throws ArgumentError solve(dom, b, T0, tv; shift = 2π + 0.1)
         @test_throws ArgumentError solve(rd, b_rot, T0, tv; shift = 2π + 0.1)
-        rd2 = rot_domain(2, 2N, N)
+        rd2 = fixture(:square_rd2)
         b_rot2 = spectral_basis(:cos, Pe, rd2, Ns; show_progress = false,
             compute_odd = true)
         T02 = zeros(length(rd2.phys.y), length(rd2.phys.x))
