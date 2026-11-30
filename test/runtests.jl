@@ -1184,6 +1184,8 @@ end
         T0 = exp.(-((dom.y .- π) .^ 2) ./ 0.8) * transpose(cos.(2π .* dom.x ./ Lx))
         b = spectral_basis(:cos, 1.0, dom, 10; show_progress = false)
         ref = zeros(length(tvals), size(T0)...)
+
+        # Manually construct the piece-wise evolution for comparison
         Tj, t0 = T0, 0.0
         for (i1, i2) in [(1, 5), (6, 10), (11, 15), (16, 20)]
             Tn = solve_explicit(dom, b, Tj, collect(tvals[i1:i2]) .- t0;
