@@ -10,6 +10,70 @@ function _require_basis_odd_coefficients(basis)
     return nothing
 end
 
+# y coefficients of x-mode k: the same vector for every k, or column k of a matrix
+_mode_column(γ::AbstractVector, ::Integer) = γ
+_mode_column(γ::AbstractMatrix, k::Integer) = γ[:, k]
+
+# the domain the solve runs on, and its number of y points; a basis that uses the
+# even periodic extension needs the doubled y grid (same aspect ratio: dom.L, not
+# the grid period)
+function _extended_domain(dom::Domain, basis::SpectralBasis)
+    basis.even_extension || return dom, length(dom.y)
+    ny = 2 * length(dom.y)
+    return domain(dom.L, dom.M, length(dom.x), ny), ny
+end
+
+# thread-safe progress advance; `advance(n)` moves the meter n steps
+struct _ProgressAdvance{P}
+    p::P
+    processed::Base.RefValue{Int}
+    lock::ReentrantLock
+end
+
+function (a::_ProgressAdvance)(n::Integer = 1)
+    lock(a.lock) do
+        a.processed[] += n
+        update!(a.p, a.processed[])
+    end
+    return nothing
+end
+
+"""
+    _with_progress(f, n, desc, abort_msg; show = true)
+
+Run `f(advance)` with a progress meter of `n` steps. `advance` is `nothing` when no
+meter is shown (`show == false` or `n == 0`); otherwise `advance(k = 1)` moves it `k`
+steps and is safe to call from several threads. The meter is finished when `f`
+returns, and cancelled with `abort_msg` when it throws.
+"""
+function _with_progress(f, n::Integer, desc::AbstractString,
+        abort_msg::AbstractString; show::Bool = true)
+    p = show && n > 0 ? Progress(n; desc = desc) : nothing
+    advance = p === nothing ? nothing : _ProgressAdvance(p, Ref(0), ReentrantLock())
+    completed = false
+    try
+        result = f(advance)
+        completed = true
+        return result
+    finally
+        if p !== nothing
+            completed ? finish!(p) : cancel(p, abort_msg)
+        end
+    end
+end
+
+# run f() with FFTW using all Julia threads when `enable`, restoring the old count
+function _with_fftw_threads(f, enable::Bool)
+    (enable && Threads.nthreads() > 1) || return f()
+    old = FFTW.get_num_threads()
+    FFTW.set_num_threads(Threads.nthreads())
+    try
+        return f()
+    finally
+        FFTW.set_num_threads(old)
+    end
+end
+
 function _cosine_y_basis(y::AbstractVector, R::Integer)
     B = Matrix{Float64}(undef, length(y), R)
     for r in 0:(R - 1)
@@ -117,58 +181,19 @@ function _prepare_coefficient_mode_work_point(dom, basis, γ, γ_o, Pe, k, β0)
         tail_o = tail_o)
 end
 
+# work for the x-modes `ks` (all of them by default); the other entries stay unset
 function _prepare_coefficient_mode_work(
-        dom::Domain, basis::SpectralBasis, γ::Vector{<:Number},
-        γ_o::Vector{<:Number}, Pe::Real, β0::Union{Nothing, Real})
+        dom::Domain, basis::SpectralBasis,
+        γ::Union{Vector{<:Number}, Matrix{ComplexF64}},
+        γ_o::Union{Vector{<:Number}, Matrix{ComplexF64}},
+        Pe::Real, β0::Union{Nothing, Real}, ks = eachindex(dom.K))
     any(x -> abs(x) > 1e-6, γ_o) && _require_basis_odd_coefficients(basis)
 
-    nk = length(dom.K)
-    work = Vector{Any}(undef, nk)
-
-    for k in 1:nk
-        work[k] = _prepare_coefficient_mode_work_point(dom, basis, γ, γ_o, Pe, k, β0)
-    end
-
-    return work
-end
-
-function _prepare_coefficient_mode_work(
-        dom::Domain, basis::SpectralBasis, γ::Matrix{ComplexF64},
-        γ_o::Matrix{ComplexF64}, Pe::Real, β0::Union{Nothing, Real})
-    any(x -> abs(x) > 1e-6, γ_o) && _require_basis_odd_coefficients(basis)
-
-    nk = length(dom.K)
-    work = Vector{Any}(undef, nk)
-
-    for k in 1:nk
+    work = Vector{Any}(undef, length(dom.K))
+    for k in ks
         work[k] = _prepare_coefficient_mode_work_point(
-            dom, basis, γ[:, k], γ_o[:, k], Pe, k, β0)
+            dom, basis, _mode_column(γ, k), _mode_column(γ_o, k), Pe, k, β0)
     end
-
-    return work
-end
-
-function _prepare_coefficient_mode_work(
-        dom::Domain, basis::SpectralBasis, γ::Vector{<:Number},
-        γ_o::Vector{<:Number}, Pe::Real, β0::Union{Nothing, Real}, ik::Integer)
-    any(x -> abs(x) > 1e-6, γ_o) && _require_basis_odd_coefficients(basis)
-
-    nk = length(dom.K)
-    work = Vector{Any}(undef, nk)
-    work[ik] = _prepare_coefficient_mode_work_point(dom, basis, γ, γ_o, Pe, ik, β0)
-
-    return work
-end
-
-function _prepare_coefficient_mode_work(
-        dom::Domain, basis::SpectralBasis, γ::Matrix{ComplexF64},
-        γ_o::Matrix{ComplexF64}, Pe::Real, β0::Union{Nothing, Real}, ik::Integer)
-    any(x -> abs(x) > 1e-6, γ_o) && _require_basis_odd_coefficients(basis)
-
-    nk = length(dom.K)
-    work = Vector{Any}(undef, nk)
-    work[ik] = _prepare_coefficient_mode_work_point(
-        dom, basis, γ[:, ik], γ_o[:, ik], Pe, ik, β0)
 
     return work
 end
@@ -203,7 +228,8 @@ function _fetch_all_tasks(tasks)
 end
 
 function prepare_mode_data_avg(dom::Domain, Ak::Vector{Any}, avals::Vector{Any},
-        γ::Vector{Float64}, β0::Union{Nothing, Real}, Pe::Real, fy::Real = 1.0)
+        γ::Union{Vector{Float64}, Matrix{ComplexF64}}, β0::Union{Nothing, Real},
+        Pe::Real, fy::Real = 1.0)
     conj_spectrum = Pe < 0
     nk = length(dom.K)
     work = Vector{AvgModeWork}(undef, nk)
@@ -226,49 +252,12 @@ function prepare_mode_data_avg(dom::Domain, Ak::Vector{Any}, avals::Vector{Any},
         e = Vector{Tmode}(undef, Nn)
         λ = Vector{Tmode}(undef, Nn)
 
-        Nγ = min(length(γ), size(Akk, 1))
+        γk = _mode_column(γ, k)
+        Nγ = min(length(γk), size(Akk, 1))
 
         copyto!(A0, vec(Akk[1, :]))
 
-        mul!(γproj, transpose(view(Akk, 1:Nγ, :)), view(γ, 1:Nγ))
-
-        @. λ = fy * ank / 4 + Kk^2 + βshift * Kk
-
-        work[k] = AvgModeWork(A0, λ, γproj, e)
-    end
-
-    return work
-end
-
-function prepare_mode_data_avg(dom::Domain, Ak::Vector{Any}, avals::Vector{Any},
-        γ::Matrix{ComplexF64}, β0::Union{Nothing, Real}, Pe::Real, fy::Real = 1.0)
-    conj_spectrum = Pe < 0
-    nk = length(dom.K)
-    work = Vector{AvgModeWork}(undef, nk)
-
-    βshift = im * (β0 / 2) * Pe
-
-    for k in 1:nk
-        Ak0 = Ak[k]
-        Akk = conj_spectrum ? conj.(Ak0) : Ak0
-
-        ank = conj_spectrum ? conj(avals[k]) : avals[k]
-
-        Nn = length(ank)
-        Kk = 2π * dom.K[k]
-        Tmode = promote_type(eltype(Akk), eltype(ank), eltype(γ),
-            typeof(βshift * Kk), typeof(Kk^2))
-
-        A0 = Vector{Tmode}(undef, Nn)
-        γproj = Vector{Tmode}(undef, Nn)
-        e = Vector{Tmode}(undef, Nn)
-        λ = Vector{Tmode}(undef, Nn)
-
-        Nγ = min(size(γ, 1), size(Akk, 1))
-
-        copyto!(A0, vec(Akk[1, :]))
-
-        mul!(γproj, transpose(view(Akk, 1:Nγ, :)), view(γ, 1:Nγ, k))
+        mul!(γproj, transpose(view(Akk, 1:Nγ, :)), view(γk, 1:Nγ))
 
         @. λ = fy * ank / 4 + Kk^2 + βshift * Kk
 
@@ -291,7 +280,30 @@ function _add_tail!(f, tail, t, Kk, fy)
     return nothing
 end
 
-function _solve_explicit_mode!(spectrum, work, dom, Ccoeffs, x0, nx, ny, fy, t64, k;
+@inline _even_plus_odd(f, ::Nothing, iy) = f[iy]
+@inline _even_plus_odd(f, f_o, iy) = f[iy] + f_o[iy]
+@inline _rmul(x, ::Nothing) = x
+@inline _rmul(x, a) = x * a
+@inline _lmul(::Nothing, x) = x
+@inline _lmul(a, x) = a * x
+
+# col[iy] = scale·(f + f_o)[iy]·phase, keeping only the real part for a
+# self-conjugate irfft mode; `nothing` for f_o, phase or scale skips that term
+function _fill_mode_column!(col, f, f_o, phase, scale, self_conjugate::Bool)
+    if self_conjugate
+        @inbounds @simd for iy in eachindex(col)
+            col[iy] = _lmul(scale,
+                real(ComplexF64(_rmul(_even_plus_odd(f, f_o, iy), phase))))
+        end
+    else
+        @inbounds @simd for iy in eachindex(col)
+            col[iy] = _lmul(scale, ComplexF64(_rmul(_even_plus_odd(f, f_o, iy), phase)))
+        end
+    end
+    return nothing
+end
+
+function _solve_explicit_mode!(spectrum, work, dom, Ccoeffs, x0, nx, fyscale, t64, k;
         spectrum_star = nothing)
     wk = work[k]
     Kk = 2π * dom.K[k]
@@ -300,71 +312,31 @@ function _solve_explicit_mode!(spectrum, work, dom, Ccoeffs, x0, nx, ny, fy, t64
     @. wk.modal = wk.projection * wk.e
     mul!(wk.coeff_y, wk.Ak, wk.modal)
     mul!(wk.f, wk.By, wk.coeff_y)
-    _add_tail!(wk.f, wk.tail, t64, Kk, fy)
+    _add_tail!(wk.f, wk.tail, t64, Kk, fyscale)
 
     if wk.projection_o !== nothing
         @. wk.e_o = exp(-t64 * wk.λ_o)
         @. wk.modal_o = wk.projection_o * wk.e_o
         mul!(wk.coeff_y_o, wk.Bk, wk.modal_o)
         mul!(wk.f_o, wk.By_o, wk.coeff_y_o)
-        _add_tail!(wk.f_o, wk.tail_o, t64, Kk, fy)
+        _add_tail!(wk.f_o, wk.tail_o, t64, Kk, fyscale)
     end
 
+    self_conjugate = _irfft_self_conjugate_mode(k, nx)
     phase0 = Ccoeffs[k] * cis(Kk * x0)
-    col = @view spectrum[:, k]
-    if _irfft_self_conjugate_mode(k, nx)
-        if wk.projection_o !== nothing
-            @inbounds @simd for iy in 1:ny
-                col[iy] = nx * real(ComplexF64((wk.f[iy] + wk.f_o[iy]) * phase0))
-            end
-        else
-            @inbounds @simd for iy in 1:ny
-                col[iy] = nx * real(ComplexF64(wk.f[iy] * phase0))
-            end
-        end
-    else
-        scale = nx / 2
-        if wk.projection_o !== nothing
-            @inbounds @simd for iy in 1:ny
-                col[iy] = scale * ComplexF64((wk.f[iy] + wk.f_o[iy]) * phase0)
-            end
-        else
-            @inbounds @simd for iy in 1:ny
-                col[iy] = scale * ComplexF64(wk.f[iy] * phase0)
-            end
-        end
-    end
+    _fill_mode_column!(view(spectrum, :, k), wk.f, wk.f_o, phase0,
+        self_conjugate ? nx : nx / 2, self_conjugate)
 
     if spectrum_star !== nothing
-        col_star = @view spectrum_star[:, k]
-        if _irfft_self_conjugate_mode(k, nx)
-            if wk.projection_o !== nothing
-                @inbounds @simd for iy in 1:ny
-                    col_star[iy] = real(ComplexF64(wk.f[iy] + wk.f_o[iy]))
-                end
-            else
-                @inbounds @simd for iy in 1:ny
-                    col_star[iy] = real(ComplexF64(wk.f[iy]))
-                end
-            end
-        else
-            if wk.projection_o !== nothing
-                @inbounds @simd for iy in 1:ny
-                    col_star[iy] = ComplexF64(wk.f[iy] + wk.f_o[iy])
-                end
-            else
-                @inbounds @simd for iy in 1:ny
-                    col_star[iy] = ComplexF64(wk.f[iy])
-                end
-            end
-        end
+        _fill_mode_column!(view(spectrum_star, :, k), wk.f, wk.f_o, nothing, nothing,
+            self_conjugate)
     end
 
     return nothing
 end
 
 function _solve_explicit_time!(T, it, t, spectrum, field, xplan, work,
-        dom, Ccoeffs, x0, nx, ny, nk, fy;
+        dom, Ccoeffs, x0, nx, nk, fyscale;
         parallel::Bool = false,
         modal_k::Union{Nothing, Int} = nothing,
         spectrum_star = nothing)
@@ -375,18 +347,18 @@ function _solve_explicit_time!(T, it, t, spectrum, field, xplan, work,
 
     if modal_k !== nothing
         _solve_explicit_mode!(spectrum, work, dom, Ccoeffs, x0,
-            nx, ny, fy, t64, modal_k;
+            nx, fyscale, t64, modal_k;
             spectrum_star = spectrum_star)
     elseif parallel && Threads.nthreads() > 1 && nk > 1
         Threads.@threads :dynamic for k in 1:nk
             _solve_explicit_mode!(spectrum, work, dom, Ccoeffs, x0,
-                nx, ny, fy, t64, k;
+                nx, fyscale, t64, k;
                 spectrum_star = spectrum_star)
         end
     else
         for k in 1:nk
             _solve_explicit_mode!(spectrum, work, dom, Ccoeffs, x0,
-                nx, ny, fy, t64, k;
+                nx, fyscale, t64, k;
                 spectrum_star = spectrum_star)
         end
     end
@@ -400,6 +372,46 @@ _collect_tvals(tvals::Vector{Float64}) = tvals
 _collect_tvals(tvals::Real) = [Float64(tvals)]
 _collect_tvals(tvals) = collect(Float64, tvals)
 
+# shared 2-D solve. γ and γ_o are the coefficients of the even and odd y-modes: a
+# vector (one profile for every x-mode, weighted by Ccoeffs) or a matrix (column k for
+# x-mode k). Returns (T, spectrum_star); spectrum_star is nothing unless compute_Φky.
+function _solve_explicit_core(dom::Domain, basis::SpectralBasis, γ, γ_o,
+        Ccoeffs::AbstractVector{<:Number}, tvals;
+        β0::Union{Nothing, Real}, Pe::Union{Nothing, Real}, show_progress::Bool,
+        parallel::Bool, modal::Bool, compute_Φky::Bool)
+    _dom, ny = _extended_domain(dom, basis)
+    fyscale = 1 / _y_extension_scale(basis.even_extension)
+    _Pe = something(Pe, basis.Pe)
+
+    nt, nx, nk = length(tvals), length(dom.x), length(dom.K)
+    T = zeros(Float64, nt, length(dom.y), nx)
+    x0 = dom.x[1]
+    any(x -> abs(x) > 1e-6, γ_o) && _require_basis_odd_coefficients(basis)
+    spectrum_star = compute_Φky ? zeros(ComplexF64, ny, nx ÷ 2 + 1) : nothing
+
+    _with_progress(nt, "Computing time-evolving solution", "Time evolution aborted";
+        show = show_progress) do advance
+        _with_fftw_threads(parallel && !modal) do
+            ik = modal ? findfirst(!iszero, Ccoeffs) : nothing
+            work = _prepare_coefficient_mode_work(_dom, basis, γ, γ_o, _Pe, β0,
+                ik === nothing ? eachindex(_dom.K) : (ik,))
+            spectrum = zeros(ComplexF64, ny, nx ÷ 2 + 1)
+            field = Matrix{Float64}(undef, ny, nx)
+            xplan = plan_irfft(spectrum, nx, 2)
+
+            for (it, t) in enumerate(tvals)
+                _solve_explicit_time!(T, it, t, spectrum, field, xplan,
+                    work, _dom, Ccoeffs, x0, nx, nk, fyscale;
+                    parallel = parallel && !modal,
+                    modal_k = ik,
+                    spectrum_star = spectrum_star)
+                advance === nothing || advance()
+            end
+        end
+    end
+    return T, spectrum_star
+end
+
 function solve_explicit(dom::Domain, basis::SpectralBasis, fy::Vector{Float64},
         Ccoeffs::Vector{<:Number}, tvals;
         β0::Union{Nothing, Real} = nothing,
@@ -408,77 +420,8 @@ function solve_explicit(dom::Domain, basis::SpectralBasis, fy::Vector{Float64},
         parallel::Bool = true,
         modal::Bool = false)
     γ, γ_o = y_modes(fy, dom; extend = basis.even_extension)
-    fy = 1 / _y_extension_scale(basis.even_extension)
-    if basis.even_extension
-        ny = 2 * length(dom.y)
-        # same aspect ratio, doubled y grid; dom.L, not the grid period
-        _dom = domain(dom.L, dom.M, length(dom.x), ny)
-    else
-        ny = length(dom.y)
-        _dom = dom
-    end
-
-    _Pe = something(Pe, basis.Pe)
-
-    nt = length(tvals)
-    nx = length(dom.x)
-    nk = length(dom.K)
-
-    T = zeros(Float64, nt, length(dom.y), nx)
-
-    x0 = dom.x[1]
-    any(x -> abs(x) > 1e-6, γ_o) && _require_basis_odd_coefficients(basis)
-
-    # define progressmeter instance
-    p = show_progress && nt > 0 ?
-        Progress(nt; desc = "Computing time-evolving solution") :
-        nothing
-
-    processed = Ref(0)
-
-    advance_progress = p === nothing ? nothing : () -> begin
-        processed[] += 1
-        update!(p, processed[])
-        return nothing
-    end
-
-    completed = false
-    old_fft_threads = nothing
-
-    try
-        if parallel && !modal && Threads.nthreads() > 1
-            old_fft_threads = FFTW.get_num_threads()
-            FFTW.set_num_threads(Threads.nthreads())
-        end
-
-        ik = modal ? findfirst(!iszero, Ccoeffs) : nothing
-        work = ik === nothing ?
-               _prepare_coefficient_mode_work(_dom, basis, γ, γ_o, _Pe, β0) :
-               _prepare_coefficient_mode_work(_dom, basis, γ, γ_o, _Pe, β0, ik)
-        spectrum = zeros(ComplexF64, ny, nx ÷ 2 + 1)
-        field = Matrix{Float64}(undef, ny, nx)
-        xplan = plan_irfft(spectrum, nx, 2)
-
-        for (it, t) in enumerate(tvals)
-            _solve_explicit_time!(T, it, t, spectrum, field, xplan,
-                work, _dom, Ccoeffs, x0,
-                nx, ny, nk, fy;
-                parallel = parallel && !modal,
-                modal_k = ik)
-            advance_progress === nothing || advance_progress()
-        end
-        completed = true
-    finally
-        old_fft_threads === nothing || FFTW.set_num_threads(old_fft_threads)
-
-        if p !== nothing
-            if completed
-                finish!(p)
-            else
-                cancel(p, "Time evolution aborted")
-            end
-        end
-    end
+    T, _ = _solve_explicit_core(dom, basis, γ, γ_o, Ccoeffs, tvals;
+        β0, Pe, show_progress, parallel, modal, compute_Φky = false)
     return T
 end
 
@@ -491,80 +434,8 @@ function solve_explicit(dom::Domain, basis::SpectralBasis, fy::Vector{ComplexF64
         modal::Bool = false,
         compute_Φky::Bool = false)
     γ, γ_o = y_modes(fy, dom; extend = basis.even_extension)
-    fy = 1 / _y_extension_scale(basis.even_extension)
-    if basis.even_extension
-        ny = 2 * length(dom.y)
-        # same aspect ratio, doubled y grid; dom.L, not the grid period 
-        _dom = domain(dom.L, dom.M, length(dom.x), ny)
-    else
-        ny = length(dom.y)
-        _dom = dom
-    end
-
-    _Pe = something(Pe, basis.Pe)
-
-    nt = length(tvals)
-    nx = length(dom.x)
-    nk = length(dom.K)
-
-    T = zeros(Float64, nt, length(dom.y), nx)
-
-    x0 = dom.x[1]
-    any(x -> abs(x) > 1e-6, γ_o) && _require_basis_odd_coefficients(basis)
-
-    # define progressmeter instance
-    p = show_progress && nt > 0 ?
-        Progress(nt; desc = "Computing time-evolving solution") :
-        nothing
-
-    processed = Ref(0)
-
-    advance_progress = p === nothing ? nothing : () -> begin
-        processed[] += 1
-        update!(p, processed[])
-        return nothing
-    end
-
-    completed = false
-    old_fft_threads = nothing
-    spectrum_star = compute_Φky ? zeros(ComplexF64, ny, nx ÷ 2 + 1) : nothing
-
-    try
-        if parallel && !modal && Threads.nthreads() > 1
-            old_fft_threads = FFTW.get_num_threads()
-            FFTW.set_num_threads(Threads.nthreads())
-        end
-
-        ik = modal ? findfirst(!iszero, Ccoeffs) : nothing
-        work = ik === nothing ?
-               _prepare_coefficient_mode_work(_dom, basis, γ, γ_o, _Pe, β0) :
-               _prepare_coefficient_mode_work(_dom, basis, γ, γ_o, _Pe, β0, ik)
-        spectrum = zeros(ComplexF64, ny, nx ÷ 2 + 1)
-        field = Matrix{Float64}(undef, ny, nx)
-        xplan = plan_irfft(spectrum, nx, 2)
-
-        for (it, t) in enumerate(tvals)
-            _solve_explicit_time!(T, it, t, spectrum, field, xplan,
-                work, _dom, Ccoeffs, x0,
-                nx, ny, nk, fy;
-                parallel = parallel && !modal,
-                modal_k = ik,
-                spectrum_star = spectrum_star)
-            advance_progress === nothing || advance_progress()
-        end
-        completed = true
-    finally
-        old_fft_threads === nothing || FFTW.set_num_threads(old_fft_threads)
-
-        if p !== nothing
-            if completed
-                finish!(p)
-            else
-                cancel(p, "Time evolution aborted")
-            end
-        end
-    end
-    return (T, spectrum_star)
+    return _solve_explicit_core(dom, basis, γ, γ_o, Ccoeffs, tvals;
+        β0, Pe, show_progress, parallel, modal, compute_Φky)
 end
 
 """
@@ -634,78 +505,10 @@ function _solve_explicit_T0(dom::Domain, basis::SpectralBasis,
     c0_2D, ce_2D, co_2D = normal_mode_decomposition(T0, dom.x; Lx = x_period, dim = 2)
     Ces = hcat(c0_2D ./ 2, complex_x_coeffs(ce_2D, co_2D))
     γ, γ_o = y_modes(Ces, dom; extend = basis.even_extension)
-    fy = 1 / _y_extension_scale(basis.even_extension)
-    if basis.even_extension
-        ny = 2 * length(dom.y)
-        # same aspect ratio, doubled y grid; dom.L, not the grid period
-        _dom = domain(dom.L, dom.M, length(dom.x), ny)
-    else
-        ny = length(dom.y)
-        _dom = dom
-    end
-
-    # in the following, each Fourier coeff has y dependence
-    _Pe = something(Pe, basis.Pe)
-    # identify to reuse function
-    Ccoeffs = ones(ComplexF64, length(dom.K))
-
-    nt, nx, nk = length(tvals), length(dom.x), length(dom.K)
-
-    T = zeros(Float64, nt, length(dom.y), nx)
-
-    x0 = dom.x[1]
-    any(x -> abs(x) > 1e-6, γ_o) && _require_basis_odd_coefficients(basis)
-
-    # define progressmeter instance
-    p = show_progress && nt > 0 ?
-        Progress(nt; desc = "Computing time-evolving solution") :
-        nothing
-
-    processed = Ref(0)
-
-    advance_progress = p === nothing ? nothing : () -> begin
-        processed[] += 1
-        update!(p, processed[])
-        return nothing
-    end
-
-    completed = false
-    old_fft_threads = nothing
-
-    spectrum_star = compute_Φky ? zeros(ComplexF64, ny, nx ÷ 2 + 1) : nothing
-
-    try
-        if parallel && Threads.nthreads() > 1
-            old_fft_threads = FFTW.get_num_threads()
-            FFTW.set_num_threads(Threads.nthreads())
-        end
-
-        work = _prepare_coefficient_mode_work(_dom, basis, γ, γ_o, _Pe, β0)
-        spectrum = zeros(ComplexF64, ny, nx ÷ 2 + 1)
-        field = Matrix{Float64}(undef, ny, nx)
-        # precompute the plan for the inverse transform in x
-        xplan = plan_irfft(spectrum, nx, 2)
-
-        for (it, t) in enumerate(tvals)
-            _solve_explicit_time!(T, it, t, spectrum, field, xplan,
-                work, _dom, Ccoeffs, x0,
-                nx, ny, nk, fy;
-                parallel = parallel,
-                spectrum_star = spectrum_star)
-            advance_progress === nothing || advance_progress()
-        end
-        completed = true
-    finally
-        old_fft_threads === nothing || FFTW.set_num_threads(old_fft_threads)
-
-        if p !== nothing
-            if completed
-                finish!(p)
-            else
-                cancel(p, "Time evolution aborted")
-            end
-        end
-    end
+    # each x-mode carries its own y profile (a column of γ), so unit weights
+    T, spectrum_star = _solve_explicit_core(dom, basis, γ, γ_o,
+        ones(ComplexF64, length(dom.K)), tvals;
+        β0, Pe, show_progress, parallel, modal = false, compute_Φky)
     return compute_Φky ? (T, spectrum_star) : T
 end
 
@@ -722,22 +525,20 @@ function solve_explicit(dom::Domain, bases::BasesIter,
     τ = tvals
     T = zeros(Float64, length(tvals), length(dom.y), length(dom.x))
 
-    p = show_progress && !isempty(indT) ?
-        Progress(length(indT); desc = "Computing time-evolving solution") :
-        nothing
-    t0 = 0.0
-    for it in eachindex(indT)
-        i1, i2 = indT[it]
-        tau = range(start = τ[i1], step = step(τ), stop = τ[i2]) .- t0
-        Tn = solve_explicit(dom, basis[ivals[i1]], T0, tau; show_progress = false,
-            parallel = true, β0 = β0, Pe = PEs[i1])
-        T[i1:i2, :, :] = Tn
-        T0 = Tn[end, :, :]
-        t0 = τ[i2]
-        p === nothing || next!(p)
+    _with_progress(length(indT), "Computing time-evolving solution",
+        "Time evolution aborted"; show = show_progress) do advance
+        t0 = 0.0
+        for it in eachindex(indT)
+            i1, i2 = indT[it]
+            tau = range(start = τ[i1], step = step(τ), stop = τ[i2]) .- t0
+            Tn = solve_explicit(dom, basis[ivals[i1]], T0, tau; show_progress = false,
+                parallel = true, β0 = β0, Pe = PEs[i1])
+            T[i1:i2, :, :] = Tn
+            T0 = Tn[end, :, :]
+            t0 = τ[i2]
+            advance === nothing || advance()
+        end
     end
-
-    p === nothing || finish!(p)
     return T
 end
 
@@ -874,30 +675,28 @@ function renewing_flows(rd::RotatedDomain, basis::SpectralBasis, rdbasis::Spectr
             "shifts must have one entry per segment, cld(length(tvals), nΔt) = " *
             "$(length(starts)); got $(length(shifts))"))
 
-    p = show_progress && !isempty(starts) ?
-        Progress(length(starts); desc = "Computing renewing-flow solution") :
-        nothing
-
-    t_r = 0.0     # time of the current segment's initial condition
-    Tj = T0
-    for (j, i1) in enumerate(starts)
-        idx = i1:min(i1 + nΔt - 1, nt)
-        τ = tvals[idx] .- t_r
-        # odd segments: the non-rotated flow; even segments: the rotated flow
-        sj = shifts === nothing ? 0.0 :
-             shifts === :rand ? 2π * (rng === nothing ? rand() : rand(rng)) : shifts[j]
-        Tn = isodd(j) ?
-             solve_explicit(dom, basis, Tj, τ; shift = sj, show_progress = false,
-            kwargs...) :
-             solve_explicit(rd, rdbasis, Tj, τ; shift = sj, show_progress = false,
-            kwargs...)
-        T[idx, :, :] .= Tn
-        Tj = Tn[end, :, :]
-        t_r = tvals[last(idx)]
-        p === nothing || next!(p)
+    _with_progress(length(starts), "Computing renewing-flow solution",
+        "Renewing-flow evolution aborted"; show = show_progress) do advance
+        t_r = 0.0     # time of the current segment's initial condition
+        Tj = T0
+        for (j, i1) in enumerate(starts)
+            idx = i1:min(i1 + nΔt - 1, nt)
+            τ = tvals[idx] .- t_r
+            # odd segments: the non-rotated flow; even segments: the rotated flow
+            sj = shifts === nothing ? 0.0 :
+                 shifts === :rand ? 2π * (rng === nothing ? rand() : rand(rng)) :
+                 shifts[j]
+            Tn = isodd(j) ?
+                 solve_explicit(dom, basis, Tj, τ; shift = sj, show_progress = false,
+                kwargs...) :
+                 solve_explicit(rd, rdbasis, Tj, τ; shift = sj, show_progress = false,
+                kwargs...)
+            T[idx, :, :] .= Tn
+            Tj = Tn[end, :, :]
+            t_r = tvals[last(idx)]
+            advance === nothing || advance()
+        end
     end
-
-    p === nothing || finish!(p)
     return T
 end
 
@@ -937,62 +736,29 @@ function _evolve_explicit_avg_time!(T, it, t, spec, work, dom, Ccoeffs, x0, nx)
     return nothing
 end
 
+# per-mode work of the averaged solve; it uses only the cosine (even) y-modes (ADR-005)
+function _avg_work(dom::Domain, basis::SpectralBasis, fy, β0, Pe)
+    γ, _ = y_modes(fy, dom; extend = basis.even_extension)
+    return prepare_mode_data_avg(dom, basis.Ak, basis.an, γ,
+        something(β0, basis.β0), something(Pe, basis.Pe),
+        1 / _y_extension_scale(basis.even_extension))
+end
+
 function evolve_explicit_avg(dom::Domain, basis::SpectralBasis,
         fy::Vector{<:Number}, Ccoeffs::Vector{<:Number}, tvals;
         β0::Union{Nothing, Real} = nothing,
         Pe::Union{Nothing, Real} = nothing,
         show_progress::Bool = true,
         parallel::Bool = true)
-    # the averaged path uses only the cosine (even) modes
-    γ, _ = y_modes(fy, dom; extend = basis.even_extension)
-    fy = 1 / _y_extension_scale(basis.even_extension)
-
-    nt = length(tvals)
-    nx = length(dom.x)
-
+    work = _avg_work(dom, basis, fy, β0, Pe)
+    nt, nx, x0 = length(tvals), length(dom.x), dom.x[1]
     T = zeros(Float64, nt, nx)
-    spec = zeros(ComplexF64, nx ÷ 2 + 1)
 
-    x0 = dom.x[1]
-
-    _Pe = something(Pe, basis.Pe)
-    _β0 = something(β0, basis.β0)
-    work = prepare_mode_data_avg(dom, basis.Ak, basis.an, γ, _β0, _Pe, fy)
-
-    # define progressmeter instance
-    p = show_progress && nt > 0 ?
-        Progress(nt; desc = "Computing time-evolving solution") :
-        nothing
-
-    processed = Ref(0)
-
-    advance_progress = p === nothing ? nothing : () -> begin
-        processed[] += 1
-        update!(p, processed[])
-        return nothing
-    end
-
-    completed = false
-
-    try
+    _with_progress(nt, "Computing time-evolving solution", "Time evolution aborted";
+        show = show_progress) do advance
         if parallel && Threads.nthreads() > 1 && nt > 1
             tbuf = collect(tvals)
-            nworkers = min(Threads.nthreads(), nt)
-            chunks = _time_chunks(nt, nworkers)
-            progress_lock = ReentrantLock()
-
-            if advance_progress !== nothing
-                advance_progress = () -> begin
-                    lock(progress_lock)
-                    try
-                        processed[] += 1
-                        update!(p, processed[])
-                    finally
-                        unlock(progress_lock)
-                    end
-                    return nothing
-                end
-            end
+            chunks = _time_chunks(nt, min(Threads.nthreads(), nt))
 
             tasks = map(chunks) do chunk
                 Threads.@spawn begin
@@ -1002,26 +768,18 @@ function evolve_explicit_avg(dom::Domain, basis::SpectralBasis,
                     for it in chunk
                         _evolve_explicit_avg_time!(T, it, tbuf[it], local_spec,
                             local_work, dom, Ccoeffs, x0, nx)
-                        advance_progress === nothing || advance_progress()
+                        advance === nothing || advance()
                     end
                 end
             end
 
             _fetch_all_tasks(tasks)
         else
+            spec = zeros(ComplexF64, nx ÷ 2 + 1)
             for (it, t) in enumerate(tvals)
                 _evolve_explicit_avg_time!(T, it, t, spec, work, dom,
                     Ccoeffs, x0, nx)
-                advance_progress === nothing || advance_progress()
-            end
-        end
-        completed = true
-    finally
-        if p !== nothing
-            if completed
-                finish!(p)
-            else
-                cancel(p, "Time evolution aborted")
+                advance === nothing || advance()
             end
         end
     end
@@ -1035,21 +793,10 @@ function evolve_explicit_avg(dom::Domain, basis::SpectralBasis,
         show_progress::Bool = true,
         β0::Union{Nothing, Real} = nothing,
         Pe::Union{Nothing, Real} = nothing)
-    # the averaged path uses only the cosine (even) modes
-    γ, _ = y_modes(fy, dom; extend = basis.even_extension)
-    fy = 1 / _y_extension_scale(basis.even_extension)
-
-    nt = length(tvals)
-    nx = length(dom.x)
-
-    T = zeros(Float64, nt, nx)
+    work = _avg_work(dom, basis, fy, β0, Pe)
+    nx, x0 = length(dom.x), dom.x[1]
+    T = zeros(Float64, length(tvals), nx)
     spec = zeros(ComplexF64, nx ÷ 2 + 1)
-
-    x0 = dom.x[1]
-
-    _Pe = something(Pe, basis.Pe)
-    _β0 = something(β0, basis.β0)
-    work = prepare_mode_data_avg(dom, basis.Ak, basis.an, γ, _β0, _Pe, fy)
 
     for (it, t) in enumerate(tvals)
         _evolve_explicit_avg_time!(T, it, t, spec, work, dom,
@@ -1073,34 +820,35 @@ function evolve_explicit_avg(dom::Domain, bases::BasesIter,
     τ = tvals
     T = zeros(Float64, length(tvals), length(dom.x))
 
-    p = show_progress && !isempty(indT) ?
-        Progress(length(indT); desc = "Computing time-evolving solution") :
-        nothing
-    t0 = 0.0
-    fx = reconstruct_from_complex_coeffs(dom.x, 2pi * dom.K, Ccoeffs)
-    Tp = fy * transpose(fx)
-    C = Ccoeffs
+    _with_progress(length(indT), "Computing time-evolving solution",
+        "Time evolution aborted"; show = show_progress) do advance
+        t0 = 0.0
+        fx = reconstruct_from_complex_coeffs(dom.x, 2pi * dom.K, Ccoeffs)
+        Tp = fy * transpose(fx)
+        C = Ccoeffs
 
-    for it in eachindex(indT)
-        tau = range(start = τ[indT[it][1]], step = step(τ), stop = τ[indT[it][2]]) .- t0
-        Tn = evolve_explicit_avg(dom, basis[ivals[indT[it][1]]], fy, C, tau;
-            show_progress = false, parallel = true, β0 = β0, Pe = PEs[indT[it][1]])
-        T[indT[it][1]:indT[it][2], :] = Tn
-        t0 = τ[indT[it][2]]
-        # get 2d-spectrum - the x-coefficients are already applied in Tp, don't apply them again
-        Tp, fy = solve_explicit(
-            dom, basis[ivals[indT[it][1]]], Tp, [tau[1], tau[end]]; show_progress = false,
-            parallel = true, β0 = β0, Pe = PEs[indT[it][1]], compute_Φky = true)
-        # For even-extension flows the spectrum lives on the doubled y-grid.
-        # keep only the lower half.
-        if basis[ivals[indT[it][1]]].even_extension
-            fy = fy[1:length(dom.y), :]
+        for it in eachindex(indT)
+            tau = range(start = τ[indT[it][1]], step = step(τ),
+                stop = τ[indT[it][2]]) .- t0
+            Tn = evolve_explicit_avg(dom, basis[ivals[indT[it][1]]], fy, C, tau;
+                show_progress = false, parallel = true, β0 = β0, Pe = PEs[indT[it][1]])
+            T[indT[it][1]:indT[it][2], :] = Tn
+            t0 = τ[indT[it][2]]
+            # get 2d-spectrum - the x-coefficients are already applied in Tp, don't
+            # apply them again
+            Tp, fy = solve_explicit(
+                dom, basis[ivals[indT[it][1]]], Tp, [tau[1], tau[end]];
+                show_progress = false, parallel = true, β0 = β0,
+                Pe = PEs[indT[it][1]], compute_Φky = true)
+            # For even-extension flows the spectrum lives on the doubled y-grid.
+            # keep only the lower half.
+            if basis[ivals[indT[it][1]]].even_extension
+                fy = fy[1:length(dom.y), :]
+            end
+            Tp = Tp[end, :, :]
+            C = ones(ComplexF64, length(dom.K))
+            advance === nothing || advance()
         end
-        Tp = Tp[end, :, :]
-        C = ones(ComplexF64, length(dom.K))
-        p === nothing || next!(p)
     end
-
-    p === nothing || finish!(p)
     return T
 end
