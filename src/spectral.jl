@@ -769,11 +769,11 @@ end
 
 function compute_bases(U::Union{Symbol, AbstractVector}, dom::Domain, Pe::Real,
         ft::Vector{Float64}, Ns::Integer; nt::Integer = 1)::BasesIter
-    nft, _, _, vals_pos, ivals_pos = StirMix.time_resample(ft; nt = nt)
+    nft, _, ivals, vals_pos, ivals_pos = StirMix.time_resample(ft; nt = nt)
     Pe_set = Pe * vals_pos
     bases = [spectral_basis(U, Pe, dom, Ns) for Pe in Pe_set]
     Pe_vals = Pe * nft # truly negative values
-    indT = StirMix.indt_intervals(ivals_pos)
+    indT = StirMix.indt_intervals(ivals)
 
     return (basis = bases, nft = nft, Pes = Pe_vals,
         vals = vals_pos, ivals = ivals_pos, indT = indT)
