@@ -416,28 +416,8 @@ function _collect_spectral_data(domain::Domain, Pe::Real, Ns, β;
     eigenpair_passes = 1 + Int(compute_odd)
     total = nq * (eigenpair_passes)
 
-    # define one local advance
-    p = show_progress && total > 0 ?
-        Progress(total; desc = "Computing spectral basis") :
-        nothing
-
-    processed = Ref(0)
-    progress_lock = ReentrantLock()
-
-    advance_progress = p === nothing ? nothing : n -> begin
-        lock(progress_lock)
-        try
-            processed[] += n
-            update!(p, processed[])
-        finally
-            unlock(progress_lock)
-        end
-        return nothing
-    end
-
-    completed = false
-
-    try
+    _with_progress(total, "Computing spectral basis",
+        "Spectral basis computation aborted"; show = show_progress) do advance_progress
         _scatter_spectral_group!(qs, an, bn, Ak, Bk,
             qdata.idx64, qdata.qs64, Ns, β;
             Nmax = Nmax,
@@ -461,16 +441,6 @@ function _collect_spectral_data(domain::Domain, Pe::Real, Ns, β;
             parallel = parallel,
             compute_odd = compute_odd,
             sweep_chunk_size = sweep_chunk_size)
-        completed = true
-
-    finally
-        if p !== nothing
-            if completed
-                finish!(p)
-            else
-                cancel(p, "Spectral basis computation aborted")
-            end
-        end
     end
     return (; qs, an, bn, Ak, Bk)
 end
