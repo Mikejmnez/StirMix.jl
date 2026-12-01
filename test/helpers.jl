@@ -49,6 +49,22 @@ function identical_bases_iter(
         vals = vals_pos, ivals = ivals_pos, indT = indT)
 end
 
+"""
+    rejects(f, fragments...) -> Bool
+
+`true` when `f()` throws an `ArgumentError` whose message contains every one of
+`fragments`; `false` when it returns, or throws anything else.
+"""
+function rejects(f, fragments::AbstractString...)
+    err = try
+        f()
+        nothing
+    catch e
+        e
+    end
+    return err isa ArgumentError && all(s -> occursin(s, err.msg), fragments)
+end
+
 function capture_stderr(f)
     mktemp() do _, io
         result = redirect_stdout(devnull) do

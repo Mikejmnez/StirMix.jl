@@ -157,7 +157,7 @@ include("fixtures.jl")
         @test metadata_basis.an == written_even.an
         @test metadata_basis.Ak == written_even.Ak
 
-        # a different Pe is rejected on read (FR-010, BUG-009)
+        # a different Pe is rejected on read
         @test_throws ArgumentError spectral_basis(:cos, Pe_large, dom, 10;
             show_progress = false,
             filename = even_path,
@@ -416,14 +416,11 @@ include("fixtures.jl")
         end
 
         # :read rejects a different nt or Pe, naming the stored and requested values
-        err = try
-            compute_bases(:cos, dom, Pe_b, ft, 10; nt = 2,
-                filename = set_path, spectral_io = :read)
-        catch e
-            e
-        end
-        @test err isa ArgumentError
-        @test occursin("nt = 1", err.msg) && occursin("nt = 2", err.msg)
+        @test rejects(
+            () -> compute_bases(:cos, dom, Pe_b, ft, 10; nt = 2,
+                filename = set_path, spectral_io = :read),
+            "nt = 1",
+            "nt = 2")
         @test_throws ArgumentError compute_bases(:cos, dom, 3.0, ft, 10; nt = nt,
             filename = set_path, spectral_io = :read)
 
@@ -501,18 +498,7 @@ include("fixtures.jl")
             levels = collect(0.0:0.25:1.0))
     end
 
-    @testset "saved basis metadata is checked on read (BUG-009)" begin
-        # true when f() throws an ArgumentError whose message names `field`
-        function rejects(f, field)
-            err = try
-                f()
-                nothing
-            catch e
-                e
-            end
-            return err isa ArgumentError && occursin(field, err.msg)
-        end
-
+    @testset "saved basis metadata is checked on read" begin
         dom = fixture(:dom)
         tmp = mktempdir()
         sampled(d) = d.y ./ 2π .+ 0.3 .* cos.(2 .* d.y)
