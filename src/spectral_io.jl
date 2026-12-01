@@ -386,7 +386,7 @@ end
     _check_spectral_metadata(f, path, expected; has_odd)
 
 Compare the call metadata stored under `meta/` with `expected`, the
-`_spectral_io_metadata` of the current call (FR-010, BUG-009). Every field that
+`_spectral_io_metadata` of the current call. Every field that
 changes the basis is compared, and all mismatches are reported together in one
 `ArgumentError` that gives the stored and the requested value of each.
 
@@ -398,9 +398,6 @@ changes the basis is compared, and all mismatches are reported together in one
   which `:float64` does not use;
 - odd modes: a mismatch only when the call needs them (`expected.compute_odd`) and
   the file has none (`has_odd = false`).
-
-Not compared: `parallel`, `show_progress` and `sweep_chunk_size`, which do not change
-the basis, and the StirMix and Julia versions.
 """
 function _check_spectral_metadata(f, path::AbstractString, expected; has_odd::Bool)
     bad = String[]
@@ -476,7 +473,7 @@ Read a local JLD2 spectral-data file and reconstruct a `SpectralBasis`.
 It checks the file kind, the x-period convention, the schema version and that the
 required datasets exist. With `expected` (the `_spectral_io_metadata` of the call, as
 `spectral_basis` passes it), it also compares the stored metadata with the call
-through `_check_spectral_metadata` and throws on a mismatch (FR-010). `nothing`
+through `_check_spectral_metadata` and throws on a mismatch. `nothing`
 skips that comparison; it is for internal use and tests only.
 """
 function _read_spectral_data(path::AbstractString; expected = nothing)
@@ -550,7 +547,7 @@ stored `nt`, base `Pe` and levels equal the requested ones. Each mismatch throws
 
 With `expected` (the `_spectral_io_metadata` of the call at the base `Pe`, as
 `compute_bases` passes it), the stored flow, domain, `Ns` and solver settings are
-also compared with the call through `_check_spectral_metadata` (FR-010, BUG-009).
+also compared with the call through `_check_spectral_metadata`.
 Odd modes count as present only if every level has them.
 """
 function _read_bases_set(path::AbstractString; nt::Integer, Pe::Real,

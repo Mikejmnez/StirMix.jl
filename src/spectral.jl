@@ -463,8 +463,8 @@ When `filename` is provided, `spectral_io` controls local spectral-data I/O:
 `:compute` ignores disk, `:read` returns data from `filename`, and `:write` or
 `:refresh` compute the basis and then write it to `filename`.
 
-`:read` builds no basis, but first checks that the file was written for this call
-(FR-010). It must match `Pe` (sign included), `Ns`, the domain (`L`, `M`, `Nx`, `Ny`),
+`:read` builds no basis, but first checks that the file was written for this call.
+It must match `Pe` (sign included), `Ns`, the domain (`L`, `M`, `Nx`, `Ny`),
 the flow's cosine coefficients (to round-off) and `precision_policy`, plus `qc0`, `qc`
 and the BigFloat precision when `precision_policy = :mixed`. If `compute_odd = true`,
 the file must hold odd modes. A mismatch throws one `ArgumentError` that lists every
