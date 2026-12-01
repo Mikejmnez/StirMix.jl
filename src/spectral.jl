@@ -446,7 +446,7 @@ function _collect_spectral_data(domain::Domain, Pe::Real, Ns, β;
 end
 
 """
-    spectral_basis(U, Pe, domain, Ns;
+    shear_basis(U, Pe, domain, Ns;
                    precision_policy=:float64,
                    qc0=1000.0,
                    qc=nothing,
@@ -472,7 +472,7 @@ differing field. `parallel`, `show_progress` and `sweep_chunk_size` are not comp
 To load a file whose parameters you do not know, read them with `open_metadata`
 first.
 """
-function spectral_basis(U::AbstractVector, Pe, domain::Domain, Ns;
+function shear_basis(U::AbstractVector, Pe, domain::Domain, Ns;
         precision_policy = :float64, qc0::Real = 1000.0,
         qc::Union{Nothing, Real} = nothing,
         compute_odd::Bool = false,
@@ -509,7 +509,7 @@ function spectral_basis(U::AbstractVector, Pe, domain::Domain, Ns;
 end
 
 """
-    spectral_basis(flow, Pe, domain, Ns=nothing;
+    shear_basis(flow, Pe, domain, Ns=nothing;
                    precision_policy=:float64,
                    qc0=1000.0,
                    qc=nothing,
@@ -529,7 +529,7 @@ computed basis after the existing adaptive eigensolve path completes. A flow tha
 needs the even periodic extension always needs odd modes, so `:read` then requires
 them in the file whatever `compute_odd` is.
 """
-function spectral_basis(
+function shear_basis(
         flow::Symbol, Pe, domain::Domain, Ns::Union{Nothing, Integer} = nothing;
         precision_policy = :float64, qc0::Real = 1000.0,
         qc::Union{Nothing, Real} = nothing,
@@ -614,7 +614,7 @@ function _rotated_flow(flow::Union{Symbol, AbstractVector}, rd::RotatedDomain)
 end
 
 """
-    spectral_basis(flow, Pe, rd::RotatedDomain, Ns; kwargs...)
+    shear_basis(flow, Pe, rd::RotatedDomain, Ns; kwargs...)
 
 Spectral basis for a shear flow rotated by 90° on `rd`. `flow` is the
 **unrotated** profile `U(y)`, a predefined flow symbol or values sampled on
@@ -627,10 +627,10 @@ of the `Domain` methods. On `:read`, the file's metadata is checked against the
 solver-frame call, so an error names `Pe·L`, the grid of `rd.solver` and the
 coefficients of the rotated flow.
 """
-function spectral_basis(flow::Union{Symbol, AbstractVector}, Pe, rd::RotatedDomain, Ns;
+function shear_basis(flow::Union{Symbol, AbstractVector}, Pe, rd::RotatedDomain, Ns;
         kwargs...)
     U′, _, _ = _rotated_flow(flow, rd)
-    basis = spectral_basis(U′, Pe * rd.L, rd.solver, Ns; kwargs...)
+    basis = shear_basis(U′, Pe * rd.L, rd.solver, Ns; kwargs...)
     basis.even_extension && throw(ArgumentError(
         "a rotated flow must be even about the channel center; the basis " *
         "needs the even periodic extension"))
@@ -638,7 +638,7 @@ function spectral_basis(flow::Union{Symbol, AbstractVector}, Pe, rd::RotatedDoma
 end
 
 """
-    compute_bases(U, dom, Pe, ft, Ns;
+    shear_iter_bases(U, dom, Pe, ft, Ns;
                   nt=1,
                   precision_policy=:float64,
                   qc0=1000.0,
@@ -651,11 +651,12 @@ end
                   spectral_io=:compute) -> BasesIter
 
 Spectral bases for a shear flow whose amplitude varies in time, `Pe·ft(t)`, as taken
-by `solve_explicit(dom, ::BasesIter, …)` and `evolve_explicit_avg(dom, ::BasesIter, …)`.
+by `evolve(dom, ::BasesIter, …)`. Called through
+`compute_basis(U, Pe, dom, ft, Ns; …)`, which puts `Pe` before `dom`.
 
 The amplitude `ft` is rounded to the levels `0:Δ:1` (and their negatives), with
 `Δ = 2^-nt`, and one basis is built for each level `v` in `0:Δ:1` with
-`spectral_basis(U, Pe·v, dom, Ns; …)`: `2^nt + 1` bases, whichever levels `ft`
+`shear_basis(U, Pe·v, dom, Ns; …)`: `2^nt + 1` bases, whichever levels `ft`
 visits. A negative amplitude uses the basis of its magnitude; its sign is kept in
 `Pes`.
 
@@ -664,18 +665,18 @@ visits. A negative amplitude uses the basis of its magnitude; its sign is kept i
 - `dom`: the `Domain`.
 - `Pe`: the Péclet number at amplitude 1.
 - `ft`: the amplitude at each output time, in `[-1, 1]`.
-- `Ns`: the number of cross-stream modes, as in `spectral_basis`.
+- `Ns`: the number of cross-stream modes, as in `shear_basis`.
 
 # Keywords
 - `nt`: the level spacing is `2^-nt`.
 - `precision_policy`, `qc0`, `qc`, `compute_odd`, `parallel`, `show_progress`,
-  `sweep_chunk_size`: passed to every `spectral_basis` call.
+  `sweep_chunk_size`: passed to every `shear_basis` call.
 - `filename`, `spectral_io`: local file I/O for the whole set of bases, with the
-  modes of `spectral_basis`. `:compute` ignores disk. `:write` and `:refresh`
+  modes of `shear_basis`. `:compute` ignores disk. `:write` and `:refresh`
   compute every basis and then write them all to the one file `filename`. `:read`
   builds no basis: it loads the set from `filename` after checking that it was
   written for this call, with the same `nt` and `Pe` and the same fields that
-  `spectral_basis(:read)` compares (`Ns`, domain, flow coefficients, precision
+  `shear_basis(:read)` compares (`Ns`, domain, flow coefficients, precision
   settings, odd modes when needed). Because the bases do not depend on `ft`, a saved
   set can be read for any `ft` at the same `nt`. The file layout is not stable.
 
@@ -692,14 +693,14 @@ A `BasesIter`, a `NamedTuple` with fields:
 ```julia
 dom = domain(1, 1, 16, 64)
 ft = sin.(2π .* range(0, 1, length = 50))
-bases = compute_bases(:cos, dom, 100.0, ft, 40; nt = 2,
+bases = compute_basis(:cos, 100.0, dom, ft, 40; nt = 2,
     filename = "cos-bases.jld2", spectral_io = :write)
 # later, for any ft at the same nt:
-bases = compute_bases(:cos, dom, 100.0, ft, 40; nt = 2,
+bases = compute_basis(:cos, 100.0, dom, ft, 40; nt = 2,
     filename = "cos-bases.jld2", spectral_io = :read)
 ```
 """
-function compute_bases(U::Union{Symbol, AbstractVector}, dom::Domain, Pe::Real,
+function shear_iter_bases(U::Union{Symbol, AbstractVector}, dom::Domain, Pe::Real,
         ft::Vector{Float64}, Ns::Integer; nt::Integer = 1,
         precision_policy = :float64, qc0::Real = 1000.0,
         qc::Union{Nothing, Real} = nothing,
@@ -714,7 +715,7 @@ function compute_bases(U::Union{Symbol, AbstractVector}, dom::Domain, Pe::Real,
 
     if spectral_mode === :read
         _, β0, β, even_extension = flow_decomposition(U, dom)
-        # as in spectral_basis: a named flow on the extension always has odd modes
+        # as in shear_basis: a named flow on the extension always has odd modes
         needs_odd = compute_odd || (U isa Symbol && even_extension)
         expected = _spectral_io_metadata(dom, Pe, Ns, β0, β;
             precision_policy = precision_policy, qc0 = qc0, qc = qc,
@@ -722,7 +723,7 @@ function compute_bases(U::Union{Symbol, AbstractVector}, dom::Domain, Pe::Real,
         bases = _read_bases_set(spectral_path; nt = nt, Pe = Pe, levels = vals_pos,
             expected = expected)
     else
-        bases = SpectralBasis[spectral_basis(U, Pe * v, dom, Ns;
+        bases = SpectralBasis[shear_basis(U, Pe * v, dom, Ns;
                                   precision_policy = precision_policy, qc0 = qc0,
                                   qc = qc, compute_odd = compute_odd,
                                   parallel = parallel, show_progress = show_progress,
@@ -744,4 +745,52 @@ function compute_bases(U::Union{Symbol, AbstractVector}, dom::Domain, Pe::Real,
 
     return (basis = bases, nft = nft, Pes = Pe_vals,
         vals = vals_pos, ivals = ivals_pos, indT = indT)
+end
+
+"""
+    compute_basis(flow, Pe, dom::Domain, Ns; kwargs...) -> SpectralBasis
+    compute_basis(flow, Pe, rd::RotatedDomain, Ns; kwargs...) -> SpectralBasis
+    compute_basis(flow, Pe, dom::Domain, ft::Vector{Float64}, Ns; nt = 1,
+        kwargs...) -> BasesIter
+
+Spectral basis of a shear flow, the input of [`evolve`](@ref).
+
+- Without `ft`: the basis at Péclet number `Pe`, from `shear_basis`. `flow` is a
+  predefined flow symbol or values sampled on the domain's cross-stream grid. For a
+  symbol on a `Domain`, `Ns` may be omitted. On a `RotatedDomain`, the flow is rotated
+  by 90° and the basis is computed in the solver frame with `Pe·L`.
+- With `ft`: a set of bases for the time-varying amplitude `Pe·ft(t)`, one per
+  amplitude level `0:2^-nt:1`, from `shear_iter_bases`. It returns a `BasesIter`.
+
+Keywords are passed unchanged: `precision_policy`, `qc0`, `qc`, `compute_odd`,
+`parallel`, `show_progress`, `sweep_chunk_size`, and the file options `filename` and
+`spectral_io` (`:compute`, `:read`, `:write`, `:refresh`). See the docstrings of
+`StirMix.shear_basis` and `StirMix.shear_iter_bases` for their meaning.
+
+# Example
+```julia
+dom = domain(1, 1, 16, 64)
+basis = compute_basis(:cos, 100.0, dom, 40)
+ft = sin.(2π .* range(0, 1, length = 50))
+bases = compute_basis(:cos, 100.0, dom, ft, 40; nt = 2)
+```
+"""
+function compute_basis(U::AbstractVector, Pe, dom::Domain, Ns::Union{Nothing, Integer};
+        kwargs...)
+    return shear_basis(U, Pe, dom, Ns; kwargs...)
+end
+
+function compute_basis(flow::Symbol, Pe, dom::Domain,
+        Ns::Union{Nothing, Integer} = nothing; kwargs...)
+    return shear_basis(flow, Pe, dom, Ns; kwargs...)
+end
+
+function compute_basis(flow::Union{Symbol, AbstractVector}, Pe, rd::RotatedDomain,
+        Ns::Union{Nothing, Integer}; kwargs...)
+    return shear_basis(flow, Pe, rd, Ns; kwargs...)
+end
+
+function compute_basis(flow::Union{Symbol, AbstractVector}, Pe::Real, dom::Domain,
+        ft::Vector{Float64}, Ns::Integer; kwargs...)
+    return shear_iter_bases(flow, dom, Pe, ft, Ns; kwargs...)
 end

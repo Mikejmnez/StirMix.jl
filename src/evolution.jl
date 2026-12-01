@@ -16,7 +16,7 @@ end
 
 function _require_basis_odd_coefficients(basis)
     (basis.Bk === nothing || basis.bn === nothing) &&
-        throw(ArgumentError("basis must include odd coefficient data; call spectral_basis(...; compute_odd=true)"))
+        throw(ArgumentError("basis must include odd coefficient data; call compute_basis(...; compute_odd=true)"))
 
     return nothing
 end
@@ -406,7 +406,7 @@ function _solve_explicit_core(dom::Domain, basis::SpectralBasis, γ, γ_o,
     return T, spectrum_star
 end
 
-function solve_explicit(dom::Domain, basis::SpectralBasis, fy::Vector{Float64},
+function _shear_evolve_2d(dom::Domain, basis::SpectralBasis, fy::Vector{Float64},
         Ccoeffs::Vector{<:Number}, tvals;
         β0::Union{Nothing, Real} = nothing,
         Pe::Union{Nothing, Real} = nothing,
@@ -419,7 +419,7 @@ function solve_explicit(dom::Domain, basis::SpectralBasis, fy::Vector{Float64},
     return T
 end
 
-function solve_explicit(dom::Domain, basis::SpectralBasis, fy::Vector{ComplexF64},
+function _shear_evolve_2d(dom::Domain, basis::SpectralBasis, fy::Vector{ComplexF64},
         Ccoeffs::Vector{<:Number}, tvals;
         β0::Union{Nothing, Real} = nothing,
         Pe::Union{Nothing, Real} = nothing,
@@ -450,23 +450,7 @@ function _shift_steps(shift::Real, y::AbstractVector, period::Real = 2π)
     return m, m * Δy
 end
 
-"""
-    solve_explicit(dom::Domain, basis, T0::Matrix{Float64}, tvals; shift = 0.0,
-        β0, Pe, show_progress = true, parallel = true, compute_Φky = false)
-
-2-D solution `T[t, y, x]` from the initial condition `T0[y, x]`, in the shear flow of
-`basis`.
-
-`shift` moves the flow along its shear direction, `U(y) → U(y − s)`, without a new
-basis: `T0` is moved by `−s`, evolved in the unshifted flow and the result moved back
-by `+s`. `shift` must be a real number in `[0, 2π]`; the shift actually applied is the
-nearest whole number of grid steps, `s = m·Δy` with `m = round(shift/Δy)` and
-`Δy = 2π/length(dom.y)`, so it can differ from `shift` by up to `Δy/2`. A non-zero
-shift is not supported for a basis that uses the even periodic extension (the y
-direction then has walls). With `compute_Φky = true`, the returned `spectrum_star` is
-moved back in y as well.
-"""
-function solve_explicit(dom::Domain, basis::SpectralBasis,
+function _shear_evolve_2d(dom::Domain, basis::SpectralBasis,
         T0::Matrix{Float64}, tvals;
         shift::Real = 0.0,
         compute_Φky::Bool = false,
@@ -506,7 +490,7 @@ function _solve_explicit_T0(dom::Domain, basis::SpectralBasis,
     return compute_Φky ? (T, spectrum_star) : T
 end
 
-function solve_explicit(dom::Domain, bases::BasesIter,
+function _shear_evolve_2d(dom::Domain, bases::BasesIter,
         T0::Matrix{Float64}, tvals;
         β0::Union{Nothing, Real} = nothing,
         show_progress::Bool = true)
@@ -525,7 +509,7 @@ function solve_explicit(dom::Domain, bases::BasesIter,
         for it in eachindex(indT)
             i1, i2 = indT[it]
             tau = range(start = τ[i1], step = step(τ), stop = τ[i2]) .- t0
-            Tn = solve_explicit(dom, basis[ivals[i1]], T0, tau; show_progress = false,
+            Tn = _shear_evolve_2d(dom, basis[ivals[i1]], T0, tau; show_progress = false,
                 parallel = true, β0 = β0, Pe = PEs[i1])
             T[i1:i2, :, :] = Tn
             T0 = Tn[end, :, :]
@@ -547,46 +531,20 @@ end
 _rotated_to_phys(T::AbstractArray{<:Real, 3}) = permutedims(T, (1, 3, 2))
 _rotated_to_phys(out::Tuple) = (_rotated_to_phys(out[1]), Base.tail(out)...)
 
-"""
-    solve_explicit(rd::RotatedDomain, basis, T0::Matrix{Float64}, tvals; Pe, shift = 0.0,
-        kwargs...)
-
-2-D solution for a shear flow rotated by 90°, with `basis` from
-`spectral_basis(flow, Pe, rd, Ns)`. Everything is in the physical frame of `rd`:
-`T0` is `(length(rd.phys.y), length(rd.phys.x))` (rows are y), `tvals` are physical
-times, an optional `Pe` keyword is the physical Péclet number, and the result is
-`T[t, y, x]` on `rd.phys`. Internally the solve runs on `rd.solver` with the initial
-condition transposed, `t′ = t/L²` and `Pe′ = Pe·L`. Other keywords are passed through.
-
-`shift` moves the rotated flow along physical x, `V(x) ŷ → V(x − s) ŷ`. It must be a
-real number in `[0, 2π]` and is passed to the solver frame as `shift/L`, where it is
-snapped to the nearest whole number of grid steps (see the `Domain` method), so the
-shift actually applied can differ from `shift` by up to half a grid step.
-"""
-function solve_explicit(rd::RotatedDomain, basis::SpectralBasis, T0::Matrix{Float64},
+function _shear_evolve_2d(rd::RotatedDomain, basis::SpectralBasis, T0::Matrix{Float64},
         tvals; Pe::Union{Nothing, Real} = nothing, shift::Real = 0.0, kwargs...)
     0 ≤ shift ≤ 2π || throw(ArgumentError("shift must be in [0, 2π]; got $shift"))
     _require_rotatable_basis(basis)
     size(T0) == (length(rd.phys.y), length(rd.phys.x)) || throw(DimensionMismatch(
         "T0 must be (length(rd.phys.y), length(rd.phys.x)) = " *
         "$((length(rd.phys.y), length(rd.phys.x))); got $(size(T0))"))
-    out = solve_explicit(rd.solver, basis, permutedims(T0),
+    out = _shear_evolve_2d(rd.solver, basis, permutedims(T0),
         _collect_tvals(tvals) ./ rd.L^2;
         Pe = Pe === nothing ? nothing : Pe * rd.L, shift = shift / rd.L, kwargs...)
     return _rotated_to_phys(out)
 end
 
-"""
-    solve_explicit(rd::RotatedDomain, basis, fx, Ccoeffs, tvals; Pe, kwargs...)
-
-As the `T0` method, with the initial condition `fx(x)·f(y)`: `fx` is the cross-stream
-profile sampled on `rd.phys.x`, and `Ccoeffs[k]` are the along-stream Fourier
-coefficients of `f(y) = Σ real(Ccoeffs[k]·e^{i(k−1)y})` on `rd.phys.y`. In the solver
-frame they become `(−1)^(k−1)·Ccoeffs[k]`, since `y = L·x′ + π`. Returns what the
-`Domain` method with the same argument types returns, with `T` in the physical layout
-`T[t, y, x]`; a returned `spectrum_star` stays in the solver layout `(y′, k′)`.
-"""
-function solve_explicit(rd::RotatedDomain, basis::SpectralBasis,
+function _shear_evolve_2d(rd::RotatedDomain, basis::SpectralBasis,
         fx::Union{Vector{Float64}, Vector{ComplexF64}}, Ccoeffs::Vector{<:Number}, tvals;
         Pe::Union{Nothing, Real} = nothing, kwargs...)
     _require_rotatable_basis(basis)
@@ -597,7 +555,7 @@ function solve_explicit(rd::RotatedDomain, basis::SpectralBasis,
         "Ccoeffs must have length(rd.solver.K) = $(length(rd.solver.K)) entries; " *
         "got $(length(Ccoeffs))"))
     C′ = [(-1)^(k - 1) * Ccoeffs[k] for k in eachindex(Ccoeffs)]
-    out = solve_explicit(rd.solver, basis, fx, C′, _collect_tvals(tvals) ./ rd.L^2;
+    out = _shear_evolve_2d(rd.solver, basis, fx, C′, _collect_tvals(tvals) ./ rd.L^2;
         Pe = Pe === nothing ? nothing : Pe * rd.L, kwargs...)
     return _rotated_to_phys(out)
 end
@@ -608,8 +566,8 @@ end
 
 Evolve `T0` in a renewing flow on the square box `rd` (`rd.L == 1`) that alternates a
 shear flow with its 90° rotation. The non-rotated flow (`basis`, from
-`spectral_basis(flow, Pe, rd.phys, Ns)`) runs first for `nΔt` steps of `tvals`, then the
-rotated flow (`rdbasis`, from `spectral_basis(flow, Pe, rd, Ns)`) for the next `nΔt`
+`compute_basis(flow, Pe, rd.phys, Ns)`) runs first for `nΔt` steps of `tvals`, then the
+rotated flow (`rdbasis`, from `compute_basis(flow, Pe, rd, Ns)`) for the next `nΔt`
 steps, and so on until `tvals` runs out; the last segment may be shorter. Each segment
 starts from the last field of the one before.
 
@@ -619,13 +577,13 @@ switches at `tvals[j·nΔt]`: with `tvals = δt:δt:…` every flow lasts `nΔt�
 with `tvals = 0:δt:…` the first flow lasts one step less. Start `tvals` at `δt` for
 flows of equal length.
 
-Returns `T[t, y, x]` on `rd.phys`. Other keywords go unchanged to both `solve_explicit`
+Returns `T[t, y, x]` on `rd.phys`. Other keywords go unchanged to both `evolve`
 calls, so a `Pe` keyword overrides the Péclet number of both bases.
 
 `shifts`, if given, has one entry per segment (`cld(length(tvals), nΔt)` entries):
 segment `j` runs its flow shifted by `shifts[j]` along that flow's shear direction (y
 for the non-rotated flow, x for the rotated one), as the `shift` keyword of
-`solve_explicit`. Each entry is a real number in `[0, 2π]`, snapped to the nearest
+`evolve`. Each entry is a real number in `[0, 2π]`, snapped to the nearest
 whole number of grid steps. The default, `nothing`, means no shift.
 
 `shifts = :rand` draws a new shift for every segment, uniformly in `[0, 2π)`: segment
@@ -681,9 +639,9 @@ function renewing_flows(rd::RotatedDomain, basis::SpectralBasis, rdbasis::Spectr
                  shifts === :rand ? 2π * (rng === nothing ? rand() : rand(rng)) :
                  shifts[j]
             Tn = isodd(j) ?
-                 solve_explicit(dom, basis, Tj, τ; shift = sj, show_progress = false,
+                 _shear_evolve_2d(dom, basis, Tj, τ; shift = sj, show_progress = false,
                 kwargs...) :
-                 solve_explicit(rd, rdbasis, Tj, τ; shift = sj, show_progress = false,
+                 _shear_evolve_2d(rd, rdbasis, Tj, τ; shift = sj, show_progress = false,
                 kwargs...)
             T[idx, :, :] .= Tn
             Tj = Tn[end, :, :]
@@ -738,7 +696,7 @@ function _avg_work(dom::Domain, basis::SpectralBasis, fy, β0, Pe)
         1 / _y_extension_scale(basis.even_extension))
 end
 
-function evolve_explicit_avg(dom::Domain, basis::SpectralBasis,
+function _shear_evolve_avg(dom::Domain, basis::SpectralBasis,
         fy::Vector{<:Number}, Ccoeffs::Vector{<:Number}, tvals;
         β0::Union{Nothing, Real} = nothing,
         Pe::Union{Nothing, Real} = nothing,
@@ -781,7 +739,7 @@ function evolve_explicit_avg(dom::Domain, basis::SpectralBasis,
     return T
 end
 
-function evolve_explicit_avg(dom::Domain, basis::SpectralBasis,
+function _shear_evolve_avg(dom::Domain, basis::SpectralBasis,
         fy::Matrix{ComplexF64}, Ccoeffs::Vector{<:Number}, tvals;
         parallel::Bool = true,
         show_progress::Bool = true,
@@ -800,7 +758,7 @@ function evolve_explicit_avg(dom::Domain, basis::SpectralBasis,
     return T
 end
 
-function evolve_explicit_avg(dom::Domain, bases::BasesIter,
+function _shear_evolve_avg(dom::Domain, bases::BasesIter,
         fy::Vector{Float64}, Ccoeffs::Vector{<:Number}, tvals;
         β0::Union{Nothing, Real} = nothing,
         show_progress::Bool = true)
@@ -824,13 +782,13 @@ function evolve_explicit_avg(dom::Domain, bases::BasesIter,
         for it in eachindex(indT)
             tau = range(start = τ[indT[it][1]], step = step(τ),
                 stop = τ[indT[it][2]]) .- t0
-            Tn = evolve_explicit_avg(dom, basis[ivals[indT[it][1]]], fy, C, tau;
+            Tn = _shear_evolve_avg(dom, basis[ivals[indT[it][1]]], fy, C, tau;
                 show_progress = false, parallel = true, β0 = β0, Pe = PEs[indT[it][1]])
             T[indT[it][1]:indT[it][2], :] = Tn
             t0 = τ[indT[it][2]]
             # get 2d-spectrum - the x-coefficients are already applied in Tp, don't
             # apply them again
-            Tp, fy = solve_explicit(
+            Tp, fy = _shear_evolve_2d(
                 dom, basis[ivals[indT[it][1]]], Tp, [tau[1], tau[end]];
                 show_progress = false, parallel = true, β0 = β0,
                 Pe = PEs[indT[it][1]], compute_Φky = true)
@@ -845,4 +803,143 @@ function evolve_explicit_avg(dom::Domain, bases::BasesIter,
         end
     end
     return T
+end
+
+# ----------------------------------------------------------------------------------
+# Public solver: `evolve` (TASK-009). Thin methods that check `xs_average` and forward
+# to `_shear_evolve_2d` (the 2-D field) or `_shear_evolve_avg` (the cross-stream
+# average).
+# ----------------------------------------------------------------------------------
+
+const _ONLY_2D_KEYWORDS = (:modal, :compute_Φky, :shift)
+
+function _check_avg_keywords(kwargs)
+    bad = [k for k in keys(kwargs) if k in _ONLY_2D_KEYWORDS]
+    isempty(bad) || throw(ArgumentError(
+        "xs_average = true does not support the keyword(s) $(join(bad, ", ")); " *
+        "they apply to the 2-D solution only"))
+    return nothing
+end
+
+function _no_avg_path(form)
+    throw(ArgumentError(
+        "xs_average = true is not available for $form; the cross-stream average is " *
+        "computed only from a profile fy and coefficients Ccoeffs on a Domain"))
+end
+
+"""
+    evolve(dom::Domain, basis, fy::Vector, Ccoeffs, tvals; xs_average = false,
+        β0, Pe, show_progress = true, parallel = true, modal = false, compute_Φky = false)
+
+Evolve the initial condition `fy(y)·f(x)` in the shear flow of `basis`: `fy` is the
+cross-stream profile sampled on `dom.y`, and `Ccoeffs[k]` are the along-stream Fourier
+coefficients of `f(x)` at the wavenumbers `dom.K`.
+
+With `xs_average = false`, returns the 2-D field `T[t, y, x]`; for a
+`Vector{ComplexF64}` `fy` it returns `(T, spectrum_star)`. With `xs_average = true`,
+returns the cross-stream average `T[t, x]` without computing the 2-D field; `modal`,
+`compute_Φky` and `shift` are then rejected with an `ArgumentError`. `β0` and `Pe`
+override the values stored in `basis`.
+"""
+function evolve(dom::Domain, basis::SpectralBasis, fy::Vector{<:Number},
+        Ccoeffs::Vector{<:Number}, tvals; xs_average::Bool = false, kwargs...)
+    xs_average || return _shear_evolve_2d(dom, basis, fy, Ccoeffs, tvals; kwargs...)
+    _check_avg_keywords(kwargs)
+    return _shear_evolve_avg(dom, basis, fy, Ccoeffs, tvals; kwargs...)
+end
+
+"""
+    evolve(dom::Domain, basis, T0::Matrix{Float64}, tvals; shift = 0.0,
+        β0, Pe, show_progress = true, parallel = true, compute_Φky = false)
+
+2-D solution `T[t, y, x]` from the initial condition `T0[y, x]`, in the shear flow of
+`basis`.
+
+`shift` moves the flow along its shear direction, `U(y) → U(y − s)`, without a new
+basis: `T0` is moved by `−s`, evolved in the unshifted flow and the result moved back
+by `+s`. `shift` must be a real number in `[0, 2π]`; the shift actually applied is the
+nearest whole number of grid steps, `s = m·Δy` with `m = round(shift/Δy)` and
+`Δy = 2π/length(dom.y)`, so it can differ from `shift` by up to `Δy/2`. A non-zero
+shift is not supported for a basis that uses the even periodic extension (the y
+direction then has walls). With `compute_Φky = true`, the returned `spectrum_star` is
+moved back in y as well.
+"""
+function evolve(dom::Domain, basis::SpectralBasis, T0::Matrix{Float64}, tvals;
+        xs_average::Bool = false, kwargs...)
+    xs_average && _no_avg_path("an initial condition T0::Matrix")
+    return _shear_evolve_2d(dom, basis, T0, tvals; kwargs...)
+end
+
+"""
+    evolve(dom::Domain, bases::BasesIter, T0::Matrix{Float64}, tvals;
+        β0, show_progress = true)
+
+2-D solution `T[t, y, x]` from `T0[y, x]` in a shear flow whose amplitude varies in
+time, with `bases` from `compute_basis(flow, Pe, dom, ft, Ns)`. Each run of times at the
+same signed amplitude level is solved with that level's basis, starting from the last
+field of the run before. `xs_average = true` is not available for this form.
+"""
+function evolve(dom::Domain, bases::BasesIter, T0::Matrix{Float64}, tvals;
+        xs_average::Bool = false, kwargs...)
+    xs_average && _no_avg_path("an initial condition T0::Matrix")
+    return _shear_evolve_2d(dom, bases, T0, tvals; kwargs...)
+end
+
+"""
+    evolve(dom::Domain, bases::BasesIter, fy::Vector{Float64}, Ccoeffs, tvals;
+        xs_average = true, β0, show_progress = true)
+
+Cross-stream average `T[t, x]` of the solution from `fy(y)·f(x)` (as in the
+`SpectralBasis` method) in a shear flow whose amplitude varies in time, with `bases`
+from `compute_basis(flow, Pe, dom, ft, Ns)`. Only `xs_average = true` is available:
+there is no 2-D solution for this form, so `xs_average = false` (the default) throws
+an `ArgumentError`. For the 2-D field, pass the initial condition as a `T0` matrix.
+"""
+function evolve(dom::Domain, bases::BasesIter, fy::Vector{Float64},
+        Ccoeffs::Vector{<:Number}, tvals; xs_average::Bool = false, kwargs...)
+    xs_average || throw(ArgumentError(
+        "evolve(dom, ::BasesIter, fy, Ccoeffs, tvals) computes only the cross-stream " *
+        "average: pass xs_average = true, or pass the initial condition as a T0 " *
+        "matrix for the 2-D field"))
+    _check_avg_keywords(kwargs)
+    return _shear_evolve_avg(dom, bases, fy, Ccoeffs, tvals; kwargs...)
+end
+
+"""
+    evolve(rd::RotatedDomain, basis, T0::Matrix{Float64}, tvals; Pe, shift = 0.0,
+        kwargs...)
+
+2-D solution for a shear flow rotated by 90°, with `basis` from
+`compute_basis(flow, Pe, rd, Ns)`. Everything is in the physical frame of `rd`:
+`T0` is `(length(rd.phys.y), length(rd.phys.x))` (rows are y), `tvals` are physical
+times, an optional `Pe` keyword is the physical Péclet number, and the result is
+`T[t, y, x]` on `rd.phys`. Internally the solve runs on `rd.solver` with the initial
+condition transposed, `t′ = t/L²` and `Pe′ = Pe·L`. Other keywords are passed through.
+
+`shift` moves the rotated flow along physical x, `V(x) ŷ → V(x − s) ŷ`. It must be a
+real number in `[0, 2π]` and is passed to the solver frame as `shift/L`, where it is
+snapped to the nearest whole number of grid steps (see the `Domain` method), so the
+shift actually applied can differ from `shift` by up to half a grid step.
+"""
+function evolve(rd::RotatedDomain, basis::SpectralBasis, T0::Matrix{Float64}, tvals;
+        xs_average::Bool = false, kwargs...)
+    xs_average && _no_avg_path("a RotatedDomain")
+    return _shear_evolve_2d(rd, basis, T0, tvals; kwargs...)
+end
+
+"""
+    evolve(rd::RotatedDomain, basis, fx, Ccoeffs, tvals; Pe, kwargs...)
+
+As the `T0` method, with the initial condition `fx(x)·f(y)`: `fx` is the cross-stream
+profile sampled on `rd.phys.x`, and `Ccoeffs[k]` are the along-stream Fourier
+coefficients of `f(y) = Σ real(Ccoeffs[k]·e^{i(k−1)y})` on `rd.phys.y`. In the solver
+frame they become `(−1)^(k−1)·Ccoeffs[k]`, since `y = L·x′ + π`. Returns what the
+`Domain` method with the same argument types returns, with `T` in the physical layout
+`T[t, y, x]`; a returned `spectrum_star` stays in the solver layout `(y′, k′)`.
+"""
+function evolve(rd::RotatedDomain, basis::SpectralBasis,
+        fx::Union{Vector{Float64}, Vector{ComplexF64}}, Ccoeffs::Vector{<:Number}, tvals;
+        xs_average::Bool = false, kwargs...)
+    xs_average && _no_avg_path("a RotatedDomain")
+    return _shear_evolve_2d(rd, basis, fx, Ccoeffs, tvals; kwargs...)
 end

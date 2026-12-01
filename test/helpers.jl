@@ -28,21 +28,21 @@ end
 """
     identical_bases_iter(U, dom, Pe, ft, Ns; nt=1)
 
-Build a `BasesIter`-shaped `NamedTuple` (see `StirMix.compute_bases`) whose
+Build a `BasesIter`-shaped `NamedTuple` (see `StirMix.compute_basis`) whose
 `basis` entries are all constructed from the *same* `Pe`, regardless of how
-many distinct time-resampled levels `ft` has. Unlike `compute_bases`, which
+many distinct time-resampled levels `ft` has. Unlike `compute_basis`, which
 scales `Pe` by each distinct magnitude in `ft`, this keeps every basis (and
-every entry of `Pes`) identical to a plain `spectral_basis(U, Pe, dom, Ns)`.
+every entry of `Pes`) identical to a plain `compute_basis(U, Pe, dom, Ns)`.
 
 This lets tests exercise the `BasesIter`-driven dispatch path in
-`solve_explicit`/`evolve_explicit_avg` (interval lookup via `.indT`/`.ivals`,
+`evolve`, 2-D and `xs_average = true` (interval lookup via `.indT`/`.ivals`,
 basis/Pe selection via `.basis`/`.Pes`) while asserting the result is
 identical to calling the single-basis method directly with `bases.basis[1]`.
 """
 function identical_bases_iter(
         U, dom, Pe::Real, ft::Vector{Float64}, Ns::Integer; nt::Integer = 1)
     nft, _, ivals, vals_pos, ivals_pos = StirMix.time_resample(ft; nt = nt)
-    basis = [spectral_basis(U, Pe, dom, Ns; show_progress = false) for _ in vals_pos]
+    basis = [compute_basis(U, Pe, dom, Ns; show_progress = false) for _ in vals_pos]
     Pes = fill(Float64(Pe), length(nft))
     indT = StirMix.indt_intervals(ivals)
     return (basis = basis, nft = nft, Pes = Pes,
