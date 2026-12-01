@@ -112,8 +112,8 @@ Cosine coefficients `γ = [γ_0; γ_1; …]` and sine coefficients `γ_o` in y o
 - `extend = false`: `f` is decomposed as a π-periodic profile in ỹ, i.e. a
   2π-periodic one in the physical `y = 2ỹ`; `Nγ = Ny ÷ 2`.
 
-This is the single y-decomposition used by `solve_explicit` and `evolve_explicit_avg`,
-so the 2-D and the averaged paths always share one extension.
+This is the single y-decomposition used by both paths of `evolve` (the 2-D field and
+`xs_average = true`), so the 2-D and the averaged paths always share one extension.
 """
 function y_modes(f::AbstractVecOrMat, dom::Domain; extend::Bool)
     ỹ = _ytilde(dom)

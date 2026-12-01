@@ -7,7 +7,7 @@ const _SPECTRAL_IO_MODES = (:compute, :read, :write, :refresh)
 """
     _normalize_spectral_io(filename, spectral_io) -> (path, mode)
 
-Normalize the local spectral-data I/O options used by `spectral_basis`.
+Normalize the local spectral-data I/O options used by `shear_basis`.
 
 `spectral_io` may be a `Symbol` or string-like value and must normalize to one
 of `:compute`, `:read`, `:write`, or `:refresh`. A filename is required for all
@@ -51,7 +51,7 @@ end
 Build the metadata payload written alongside spectral arrays.
 
 Writes the values for debugging and for future strict validation, but
-read mode currently does not validate them with the active `spectral_basis`
+read mode currently does not validate them with the active `shear_basis`
 arguments. Array-valued entries are copied so the metadata snapshot cannot
 be mutated by later changes to `domain.K` or the Fourier coefficients.
 """
@@ -110,7 +110,7 @@ small files keep keys like `000001`, while files with one million or more
 entries use wider keys. The chosen width is stored in `data/<name>/key_width`.
 
 `root` is a group prefix ending in `/` (for example `"level/000001/"` in a file of
-bases written by `compute_bases`). The default `""` gives the single-basis layout.
+bases written by `shear_iter_bases`). The default `""` gives the single-basis layout.
 """
 function _write_spectral_entries!(
         f, name::AbstractString, values; root::AbstractString = "")
@@ -197,11 +197,11 @@ end
 Read the metadata and storage summary from a local spectral-data JLD2 file.
 
 This is a convenience for inspecting or reusing data written by
-`spectral_basis(...; filename, spectral_io=:write)`. It returns the stored
+`shear_basis(...; filename, spectral_io=:write)`. It returns the stored
 call context, including `Pe`, `Ns`, precision settings, domain fields, Fourier
 coefficients, and storage facts such as `nk`, `has_odd`, and per-group
 `key_widths`. Like `spectral_io=:read`, this function only reads what is in the
-file; it does not validate the metadata against a new `spectral_basis` call.
+file; it does not validate the metadata against a new `shear_basis` call.
 """
 function open_metadata(filename::AbstractString)
     isfile(filename) ||
@@ -369,7 +369,7 @@ function _check_spectral_file_version(f, path::AbstractString)
     return nothing
 end
 
-# A file of bases written by `compute_bases` carries `meta/kind`; a single-basis
+# A file of bases written by `shear_iter_bases` carries `meta/kind`; a single-basis
 # file does not (its layout predates the marker and is left unchanged).
 const _BASES_SET_KIND = "basis_set"
 
@@ -377,8 +377,9 @@ _is_bases_set_file(f) = haskey(f, "meta/kind") && String(f["meta/kind"]) == _BAS
 
 function _reject_bases_set_file(f, path::AbstractString)
     _is_bases_set_file(f) && throw(ArgumentError(
-        "$path holds a set of bases written by compute_bases, not a single basis; " *
-        "read it with compute_bases(...; filename, spectral_io = :read)"))
+        "$path holds a set of bases (compute_basis with ft), not a single basis; " *
+        "read it with compute_basis(flow, Pe, dom, ft, Ns; filename, " *
+        "spectral_io = :read)"))
     return nothing
 end
 
@@ -472,7 +473,7 @@ Read a local JLD2 spectral-data file and reconstruct a `SpectralBasis`.
 
 It checks the file kind, the x-period convention, the schema version and that the
 required datasets exist. With `expected` (the `_spectral_io_metadata` of the call, as
-`spectral_basis` passes it), it also compares the stored metadata with the call
+`shear_basis` passes it), it also compares the stored metadata with the call
 through `_check_spectral_metadata` and throws on a mismatch. `nothing`
 skips that comparison; it is for internal use and tests only.
 """
@@ -501,7 +502,7 @@ _bases_set_level_root(k::Integer, width::Integer) = "level/$(lpad(k, width, '0')
 """
     _write_bases_set(path, bases, meta; nt, levels)
 
-Write the bases of `compute_bases`, one per amplitude level, to one local JLD2 file.
+Write the bases of `shear_iter_bases`, one per amplitude level, to one local JLD2 file.
 
 `meta` is the call context from `_spectral_io_metadata`, with the base `Pe` of the
 call. The root `meta/` group holds it, with `meta/kind = "basis_set"`, `meta/nt`,
@@ -546,7 +547,7 @@ stored `nt`, base `Pe` and levels equal the requested ones. Each mismatch throws
 `ArgumentError` naming the stored and the requested value.
 
 With `expected` (the `_spectral_io_metadata` of the call at the base `Pe`, as
-`compute_bases` passes it), the stored flow, domain, `Ns` and solver settings are
+`shear_iter_bases` passes it), the stored flow, domain, `Ns` and solver settings are
 also compared with the call through `_check_spectral_metadata`.
 Odd modes count as present only if every level has them.
 """
@@ -557,8 +558,8 @@ function _read_bases_set(path::AbstractString; nt::Integer, Pe::Real,
 
     return jldopen(path, "r") do f
         _is_bases_set_file(f) || throw(ArgumentError(
-            "$path holds a single spectral basis, not a set written by " *
-            "compute_bases; read it with spectral_basis(...; filename, " *
+            "$path holds a single spectral basis, not a set of bases (compute_basis " *
+            "with ft); read it with compute_basis(flow, Pe, dom, Ns; filename, " *
             "spectral_io = :read)"))
         _check_spectral_file_version(f, path)
 

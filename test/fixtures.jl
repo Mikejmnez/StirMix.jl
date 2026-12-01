@@ -24,16 +24,16 @@ end
 # aspect ratio 1/2: x period π
 _FIXTURES[:dom] = () -> domain(0.5, 1, 8, 50)
 # :cos at Pe = 1 on :dom, 10 modes, default options (float64, no odd modes)
-_FIXTURES[:cos] = () -> spectral_basis(:cos, 1.0, fixture(:dom), 10;
+_FIXTURES[:cos] = () -> compute_basis(:cos, 1.0, fixture(:dom), 10;
     show_progress = false)
 
 # --- square box (renewing flows, flow shift): N = 16, Pe = 10, Ns = 40 --------------
 _FIXTURES[:square_rd] = () -> rot_domain(1, 16, 16)
 # L = 2 on the same N; only for argument guards
 _FIXTURES[:square_rd2] = () -> rot_domain(2, 32, 16)
-_FIXTURES[:square_cos] = () -> spectral_basis(:cos, 10.0, fixture(:square_rd).phys, 40;
+_FIXTURES[:square_cos] = () -> compute_basis(:cos, 10.0, fixture(:square_rd).phys, 40;
     show_progress = false, compute_odd = true)
-_FIXTURES[:square_cos_rot] = () -> spectral_basis(:cos, 10.0, fixture(:square_rd), 40;
+_FIXTURES[:square_cos_rot] = () -> compute_basis(:cos, 10.0, fixture(:square_rd), 40;
     show_progress = false, compute_odd = true)
 
 # --- y-averaged time-varying solves: wide domain, Pe = 100, Ns = 100 ----------------

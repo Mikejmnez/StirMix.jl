@@ -14,21 +14,21 @@ include("fixtures.jl")
     Pe_large = 1000.0
 
     @testset "spectral basis toggle" begin
-        basis = spectral_basis(:cos, Pe, dom, 10;
+        basis = compute_basis(:cos, Pe, dom, 10;
             show_progress = false)
         @test length(basis.qs) == length(dom.K)
 
-        mixed_basis = spectral_basis(:cos, Pe_large, dom, 10;
+        mixed_basis = compute_basis(:cos, Pe_large, dom, 10;
             show_progress = false,
             precision_policy = :mixed,
             qc0 = 5000, qc = 12000)
         @test any(q -> q isa ComplexF64, mixed_basis.qs)
         @test any(q -> q isa Complex{BigFloat}, mixed_basis.qs)
 
-        even_basis = spectral_basis(:cos, Pe, dom, 10;
+        even_basis = compute_basis(:cos, Pe, dom, 10;
             show_progress = false)
 
-        odd_coeff_basis = spectral_basis(:cos, Pe, dom, 10;
+        odd_coeff_basis = compute_basis(:cos, Pe, dom, 10;
             show_progress = false,
             compute_odd = true)
         @test all(k -> odd_coeff_basis.an[k] !== nothing, eachindex(dom.K))
@@ -41,13 +41,13 @@ include("fixtures.jl")
 
         float64_progress_basis = redirect_stdout(devnull) do
             redirect_stderr(devnull) do
-                spectral_basis(:cos, Pe, dom, 10;
+                compute_basis(:cos, Pe, dom, 10;
                     precision_policy = :float64)
             end
         end
         mixed_progress_basis = redirect_stdout(devnull) do
             redirect_stderr(devnull) do
-                spectral_basis(:cos, Pe_large, dom, 10;
+                compute_basis(:cos, Pe_large, dom, 10;
                     precision_policy = :mixed,
                     qc0 = 5000, qc = 15000)
             end
@@ -60,14 +60,14 @@ include("fixtures.jl")
 
     @testset "spectral basis parallel chunks and progress" begin
         serial_basis, serial_output = capture_stderr() do
-            spectral_basis(:cos, Pe, dom, 10;
+            compute_basis(:cos, Pe, dom, 10;
                 precision_policy = :float64,
                 parallel = false,
                 compute_odd = true,
                 sweep_chunk_size = Int32(2))
         end
         parallel_basis, parallel_output = capture_stderr() do
-            spectral_basis(:cos, Pe, dom, 10;
+            compute_basis(:cos, Pe, dom, 10;
                 precision_policy = :float64,
                 compute_odd = true,
                 sweep_chunk_size = 2)
@@ -84,14 +84,14 @@ include("fixtures.jl")
         @test !occursin("aborted", lowercase(serial_output))
         @test !occursin("aborted", lowercase(parallel_output))
 
-        mixed_serial = spectral_basis(:cos, Pe_large, dom, 10;
+        mixed_serial = compute_basis(:cos, Pe_large, dom, 10;
             precision_policy = :mixed,
             qc0 = 5000, qc = 15000,
             parallel = false,
             sweep_chunk_size = 2,
             show_progress = false,
             compute_odd = true)
-        mixed_parallel = spectral_basis(:cos, Pe_large, dom, 10;
+        mixed_parallel = compute_basis(:cos, Pe_large, dom, 10;
             precision_policy = :mixed,
             qc0 = 5000, qc = 15000,
             parallel = true,
@@ -106,7 +106,7 @@ include("fixtures.jl")
         @test all(k -> mixed_serial.bn[k] == mixed_parallel.bn[k], eachindex(dom.K))
         @test all(k -> mixed_serial.Bk[k] == mixed_parallel.Bk[k], eachindex(dom.K))
 
-        @test_throws ArgumentError spectral_basis(:cos, Pe, dom, 10;
+        @test_throws ArgumentError compute_basis(:cos, Pe, dom, 10;
             show_progress = :false,
             precision_policy = :float64,
             sweep_chunk_size = 0)
@@ -118,7 +118,7 @@ include("fixtures.jl")
         odd_path = joinpath(tmp, "spectral-odd.jld2")
         compute_path = joinpath(tmp, "spectral-compute.jld2")
 
-        written_even = spectral_basis(:cos, Pe, dom, 10;
+        written_even = compute_basis(:cos, Pe, dom, 10;
             show_progress = false,
             filename = even_path,
             spectral_io = :write)
@@ -149,7 +149,7 @@ include("fixtures.jl")
             even_meta.domain_Nx, even_meta.domain_Ny)
         @test metadata_domain.K == even_meta.K
 
-        metadata_basis = spectral_basis(:cos, even_meta.Pe, metadata_domain, even_meta.Ns;
+        metadata_basis = compute_basis(:cos, even_meta.Pe, metadata_domain, even_meta.Ns;
             show_progress = false,
             filename = even_path,
             spectral_io = :read)
@@ -158,11 +158,11 @@ include("fixtures.jl")
         @test metadata_basis.Ak == written_even.Ak
 
         # a different Pe is rejected on read
-        @test_throws ArgumentError spectral_basis(:cos, Pe_large, dom, 10;
+        @test_throws ArgumentError compute_basis(:cos, Pe_large, dom, 10;
             show_progress = false,
             filename = even_path,
             spectral_io = :read)
-        read_even = spectral_basis(:cos, Pe, dom, 10;
+        read_even = compute_basis(:cos, Pe, dom, 10;
             show_progress = false,
             filename = even_path,
             spectral_io = :read)
@@ -176,14 +176,14 @@ include("fixtures.jl")
         @test read_even.Pe == written_even.Pe
         @test read_even.even_extension == written_even.even_extension
 
-        compute_only = spectral_basis(:cos, Pe, dom, 10;
+        compute_only = compute_basis(:cos, Pe, dom, 10;
             show_progress = false,
             filename = compute_path,
             spectral_io = :compute)
         @test length(compute_only.qs) == length(dom.K)
         @test !isfile(compute_path)
 
-        written_odd = spectral_basis(:cos, Pe, dom, 10;
+        written_odd = compute_basis(:cos, Pe, dom, 10;
             show_progress = false,
             compute_odd = true,
             filename = odd_path,
@@ -194,7 +194,7 @@ include("fixtures.jl")
         @test odd_meta.has_odd === true
         @test odd_meta.key_widths == (qs = 6, an = 6, Ak = 6, bn = 6, Bk = 6)
 
-        read_odd = spectral_basis(:cos, Pe, dom, 10;
+        read_odd = compute_basis(:cos, Pe, dom, 10;
             show_progress = false,
             compute_odd = true,
             filename = odd_path,
@@ -206,7 +206,7 @@ include("fixtures.jl")
         @test read_odd.Bk == written_odd.Bk
 
         # test that errs when file not there.
-        @test_throws ArgumentError spectral_basis(:cos, Pe, dom, 10;
+        @test_throws ArgumentError compute_basis(:cos, Pe, dom, 10;
             show_progress = false,
             filename = joinpath(tmp, "missing.jld2"),
             spectral_io = :read)
@@ -214,7 +214,7 @@ include("fixtures.jl")
             tmp, "missing-metadata.jld2"))
 
         # test that filename is required
-        @test_throws ArgumentError spectral_basis(:cos, Pe, dom, 10;
+        @test_throws ArgumentError compute_basis(:cos, Pe, dom, 10;
             show_progress = false,
             spectral_io = :write)
     end
@@ -362,7 +362,7 @@ include("fixtures.jl")
         @test_throws ArgumentError StirMix._read_spectral_data(malformed_path)
     end
 
-    @testset "compute_bases: keywords, fields and file I/O " begin
+    @testset "compute_basis: keywords, fields and file I/O " begin
         dom = fixture(:dom)
         tmp = mktempdir()
         set_path = joinpath(tmp, "bases.jld2")
@@ -370,7 +370,7 @@ include("fixtures.jl")
         nt = 1
         ft = sin.(2π .* range(0, 1, length = 20))   # changes sign
 
-        written = compute_bases(:cos, dom, Pe_b, ft, 10; nt = nt,
+        written = compute_basis(:cos, Pe_b, dom, ft, 10; nt = nt,
             compute_odd = true, show_progress = false,
             filename = set_path, spectral_io = :write)
         @test isfile(set_path)
@@ -385,9 +385,9 @@ include("fixtures.jl")
         @test all(written.indT[i][2] + 1 == written.indT[i + 1][1]
         for i in 1:(length(written.indT) - 1))
 
-        # keywords are forwarded to spectral_basis
+        # keywords are forwarded to compute_basis
         @test all(b -> b.bn !== nothing && b.Bk !== nothing, written.basis)
-        ref = spectral_basis(:cos, Pe_b * written.vals[3], dom, 10;
+        ref = compute_basis(:cos, Pe_b * written.vals[3], dom, 10;
             compute_odd = true, show_progress = false)
         @test written.basis[3].qs == ref.qs
         @test written.basis[3].β0 == ref.β0
@@ -396,9 +396,9 @@ include("fixtures.jl")
 
         # :read, for a different ft at the same nt, equals :compute for that ft
         ft2 = cos.(3π .* range(0, 1, length = 15))
-        read2 = compute_bases(:cos, dom, Pe_b, ft2, 10; nt = nt,
+        read2 = compute_basis(:cos, Pe_b, dom, ft2, 10; nt = nt,
             show_progress = false, filename = set_path, spectral_io = :read)
-        computed2 = compute_bases(:cos, dom, Pe_b, ft2, 10; nt = nt,
+        computed2 = compute_basis(:cos, Pe_b, dom, ft2, 10; nt = nt,
             compute_odd = true, show_progress = false)
         for name in (:nft, :Pes, :vals, :ivals, :indT)
             @test read2[name] == computed2[name]
@@ -417,30 +417,30 @@ include("fixtures.jl")
 
         # :read rejects a different nt or Pe, naming the stored and requested values
         @test rejects(
-            () -> compute_bases(:cos, dom, Pe_b, ft, 10; nt = 2,
+            () -> compute_basis(:cos, Pe_b, dom, ft, 10; nt = 2,
                 filename = set_path, spectral_io = :read),
             "nt = 1",
             "nt = 2")
-        @test_throws ArgumentError compute_bases(:cos, dom, 3.0, ft, 10; nt = nt,
+        @test_throws ArgumentError compute_basis(:cos, 3.0, dom, ft, 10; nt = nt,
             filename = set_path, spectral_io = :read)
 
         # set and single-basis files are not interchangeable
         single_path = joinpath(tmp, "single.jld2")
-        spectral_basis(:cos, Pe_b, dom, 10; show_progress = false,
+        compute_basis(:cos, Pe_b, dom, 10; show_progress = false,
             filename = single_path, spectral_io = :write)
-        @test_throws ArgumentError compute_bases(:cos, dom, Pe_b, ft, 10; nt = nt,
+        @test_throws ArgumentError compute_basis(:cos, Pe_b, dom, ft, 10; nt = nt,
             filename = single_path, spectral_io = :read)
-        @test_throws ArgumentError spectral_basis(:cos, Pe_b, dom, 10;
+        @test_throws ArgumentError compute_basis(:cos, Pe_b, dom, 10;
             filename = set_path, spectral_io = :read)
         @test_throws ArgumentError StirMix.open_metadata(set_path)
 
         # missing file, missing filename, and :compute leaves disk alone
-        @test_throws ArgumentError compute_bases(:cos, dom, Pe_b, ft, 10; nt = nt,
+        @test_throws ArgumentError compute_basis(:cos, Pe_b, dom, ft, 10; nt = nt,
             filename = joinpath(tmp, "missing.jld2"), spectral_io = :read)
-        @test_throws ArgumentError compute_bases(:cos, dom, Pe_b, ft, 10; nt = nt,
+        @test_throws ArgumentError compute_basis(:cos, Pe_b, dom, ft, 10; nt = nt,
             show_progress = false, spectral_io = :write)
         compute_path = joinpath(tmp, "compute.jld2")
-        compute_bases(:cos, dom, Pe_b, ft, 10; nt = 0, show_progress = false,
+        compute_basis(:cos, Pe_b, dom, ft, 10; nt = 0, show_progress = false,
             filename = compute_path, spectral_io = :compute)
         @test !isfile(compute_path)
     end
@@ -472,7 +472,7 @@ include("fixtures.jl")
         Pe_b = 2.0
         nt = 1
         path = joinpath(mktempdir(), "bases.jld2")
-        written = compute_bases(:cos, dom, Pe_b, fts.short, 10; nt = nt,
+        written = compute_basis(:cos, Pe_b, dom, fts.short, 10; nt = nt,
             show_progress = false, filename = path, spectral_io = :write)
         for ft in fts
             _, _, _, vals_pos, _ = StirMix.time_resample(ft; nt = nt)
@@ -484,8 +484,8 @@ include("fixtures.jl")
                 eachindex(bases))
         end
 
-        # through compute_bases: the longer ft keeps its own time fields
-        long = compute_bases(:cos, dom, Pe_b, fts.long, 10; nt = nt,
+        # through compute_basis: the longer ft keeps its own time fields
+        long = compute_basis(:cos, Pe_b, dom, fts.long, 10; nt = nt,
             filename = path, spectral_io = :read)
         @test long.vals == written.vals
         @test length(long.nft) == length(fts.long)
@@ -504,9 +504,9 @@ include("fixtures.jl")
         sampled(d) = d.y ./ 2π .+ 0.3 .* cos.(2 .* d.y)
         U = sampled(dom)
         path = joinpath(tmp, "basis.jld2")
-        written = spectral_basis(U, 1.0, dom, 10; show_progress = false,
+        written = compute_basis(U, 1.0, dom, 10; show_progress = false,
             filename = path, spectral_io = :write)
-        read_basis(args...; kw...) = spectral_basis(args...; show_progress = false,
+        read_basis(args...; kw...) = compute_basis(args...; show_progress = false,
             filename = path, spectral_io = :read, kw...)
 
         # matching arguments return the stored basis
@@ -538,21 +538,21 @@ include("fixtures.jl")
 
         # a file with odd modes serves a call that does not need them
         odd_path = joinpath(tmp, "odd.jld2")
-        spectral_basis(:cos, 1.0, dom, 10; show_progress = false, compute_odd = true,
+        compute_basis(:cos, 1.0, dom, 10; show_progress = false, compute_odd = true,
             filename = odd_path, spectral_io = :write)
-        @test spectral_basis(:cos, 1.0, dom, 10; filename = odd_path,
+        @test compute_basis(:cos, 1.0, dom, 10; filename = odd_path,
             spectral_io = :read).bn !== nothing
 
         # under :mixed, qc0 and qc are compared too
         mixed_path = joinpath(tmp, "mixed.jld2")
-        spectral_basis(:cos, 1.0, dom, 10; show_progress = false,
+        compute_basis(:cos, 1.0, dom, 10; show_progress = false,
             precision_policy = :mixed, qc0 = 5000, qc = 12000,
             filename = mixed_path, spectral_io = :write)
-        @test spectral_basis(:cos, 1.0, dom, 10; precision_policy = :mixed,
+        @test compute_basis(:cos, 1.0, dom, 10; precision_policy = :mixed,
             qc0 = 5000, qc = 12000, filename = mixed_path,
             spectral_io = :read) isa StirMix.SpectralBasis
         @test rejects(
-            () -> spectral_basis(:cos, 1.0, dom, 10;
+            () -> compute_basis(:cos, 1.0, dom, 10;
                 precision_policy = :mixed, qc0 = 4000, qc = 12000,
                 filename = mixed_path, spectral_io = :read),
             "qc0")
@@ -560,21 +560,21 @@ include("fixtures.jl")
         # RotatedDomain: checked in the solver frame
         rd = fixture(:square_rd)
         rot_path = joinpath(tmp, "rot.jld2")
-        spectral_basis(:cos, 1.0, rd, 10; show_progress = false,
+        compute_basis(:cos, 1.0, rd, 10; show_progress = false,
             filename = rot_path, spectral_io = :write)
-        @test spectral_basis(:cos, 1.0, rd, 10; filename = rot_path,
+        @test compute_basis(:cos, 1.0, rd, 10; filename = rot_path,
             spectral_io = :read) isa StirMix.SpectralBasis
         @test rejects(
-            () -> spectral_basis(:cos, 2.0, rd, 10; filename = rot_path,
+            () -> compute_basis(:cos, 2.0, rd, 10; filename = rot_path,
                 spectral_io = :read),
             "Pe stored")
 
-        # set files from compute_bases get the same check
+        # set files from compute_basis get the same check
         set_path = joinpath(tmp, "set.jld2")
         ft = sin.(2π .* range(0, 1, length = 12))
-        compute_bases(:cos, dom, 1.0, ft, 10; nt = 0, show_progress = false,
+        compute_basis(:cos, 1.0, dom, ft, 10; nt = 0, show_progress = false,
             filename = set_path, spectral_io = :write)
-        read_set(U_, d, Ns) = compute_bases(U_, d, 1.0, ft, Ns; nt = 0,
+        read_set(U_, d, Ns) = compute_basis(U_, 1.0, d, ft, Ns; nt = 0,
             filename = set_path, spectral_io = :read)
         @test length(read_set(:cos, dom, 10).basis) == 2
         @test rejects(() -> read_set(:cos, dom, 12), "Ns stored")
@@ -586,15 +586,15 @@ include("fixtures.jl")
         ccoeffs = ones(ComplexF64, length(dom.K))
 
         basis = fixture(:cos)
-        field = solve_explicit(dom, basis, fy_even, ccoeffs, [0.1];
+        field = evolve(dom, basis, fy_even, ccoeffs, [0.1];
             show_progress = false)
         @test size(field) == (1, length(dom.y), length(dom.x))
 
-        basis = spectral_basis(:cos, Pe_large, dom, 10; precision_policy = :mixed,
+        basis = compute_basis(:cos, Pe_large, dom, 10; precision_policy = :mixed,
             qc0 = 5000, qc = 15000,
             compute_odd = false,
             show_progress = false)
-        avg_field = evolve_explicit_avg(dom, basis, fy_even, ccoeffs, [0.1];
+        avg_field = evolve(dom, basis, fy_even, ccoeffs, [0.1]; xs_average = true,
             show_progress = false)
 
         @test size(avg_field) == (1, length(dom.x))
@@ -606,40 +606,40 @@ include("fixtures.jl")
         progress_tvals = ProgressTestTimes(tvals)
 
         basis = fixture(:cos)
-        field = solve_explicit(dom, basis, fy_even, ccoeffs, tvals; show_progress = false)
-        parallel_field = solve_explicit(dom, basis, fy_even, ccoeffs, tvals;
+        field = evolve(dom, basis, fy_even, ccoeffs, tvals; show_progress = false)
+        parallel_field = evolve(dom, basis, fy_even, ccoeffs, tvals;
             parallel = true, show_progress = false)
-        coefficient_field = solve_explicit(dom, basis, fy_even, ccoeffs, tvals;
+        coefficient_field = evolve(dom, basis, fy_even, ccoeffs, tvals;
             show_progress = false)
 
-        coefficient_basis = spectral_basis(:cos, Pe, dom, 10;
+        coefficient_basis = compute_basis(:cos, Pe, dom, 10;
             show_progress = false,
             precision_policy = :float64,
             compute_odd = false)
-        coefficient_only_field = solve_explicit(dom, coefficient_basis, fy_even,
+        coefficient_only_field = evolve(dom, coefficient_basis, fy_even,
             ccoeffs, tvals;
             show_progress = false)
 
         no_progress_field, no_progress_output = capture_stderr() do
-            solve_explicit(dom, basis, fy_even, ccoeffs, progress_tvals;
+            evolve(dom, basis, fy_even, ccoeffs, progress_tvals;
                 show_progress = false)
         end
         progress_field, progress_output = capture_stderr() do
-            solve_explicit(dom, basis, fy_even, ccoeffs, progress_tvals;
+            evolve(dom, basis, fy_even, ccoeffs, progress_tvals;
                 show_progress = true)
         end
 
-        avg_field = evolve_explicit_avg(
-            dom, basis, fy_even, ccoeffs, tvals, show_progress = false)
-        parallel_avg = evolve_explicit_avg(dom, basis, fy_even, ccoeffs, tvals;
+        avg_field = evolve(
+            dom, basis, fy_even, ccoeffs, tvals; show_progress = false, xs_average = true)
+        parallel_avg = evolve(dom, basis, fy_even, ccoeffs, tvals; xs_average = true,
             parallel = true, show_progress = false)
 
         no_progress_avg, no_progress_avg_output = capture_stderr() do
-            evolve_explicit_avg(dom, basis, fy_even, ccoeffs, progress_tvals;
+            evolve(dom, basis, fy_even, ccoeffs, progress_tvals; xs_average = true,
                 show_progress = false)
         end
         progress_avg, progress_avg_output = capture_stderr() do
-            evolve_explicit_avg(dom, basis, fy_even, ccoeffs, progress_tvals;
+            evolve(dom, basis, fy_even, ccoeffs, progress_tvals; xs_average = true,
                 show_progress = true)
         end
 
@@ -661,21 +661,21 @@ include("fixtures.jl")
         @test !occursin("aborted", lowercase(progress_avg_output))
     end
 
-    @testset "solve_explicit tvals type compatibility" begin
+    @testset "evolve tvals type compatibility" begin
         ccoeffs = ones(ComplexF64, length(dom.K))
         basis = fixture(:cos)
 
-        reference = solve_explicit(
+        reference = evolve(
             dom, basis, fy_even, ccoeffs, [0.1, 0.2, 0.3]; show_progress = false)
 
         for tvals in [0.1:0.1:0.3, ProgressTestTimes([0.1, 0.2, 0.3])]
-            @test solve_explicit(
+            @test evolve(
                 dom, basis, fy_even, ccoeffs, tvals; show_progress = false) ≈ reference
         end
 
-        scalar_ref = solve_explicit(
+        scalar_ref = evolve(
             dom, basis, fy_even, ccoeffs, [0.1]; show_progress = false)
-        @test solve_explicit(dom, basis, fy_even, ccoeffs, 0.1; show_progress = false) ≈
+        @test evolve(dom, basis, fy_even, ccoeffs, 0.1; show_progress = false) ≈
               scalar_ref
     end
 
@@ -700,22 +700,22 @@ include("fixtures.jl")
         tvals = [0.1]
         Pe = 10.0
 
-        basis_coeff = spectral_basis(:cos, Pe, dom, 4;
+        basis_coeff = compute_basis(:cos, Pe, dom, 4;
             precision_policy = :mixed,
             show_progress = false,
             qc0 = 0.0,
             qc = 1.0e3,
             compute_odd = false)
-        basis_odd_coeff = spectral_basis(:cos, Pe, dom, 4;
+        basis_odd_coeff = compute_basis(:cos, Pe, dom, 4;
             precision_policy = :mixed,
             show_progress = false,
             qc0 = 0.0,
             qc = 1.0e3,
             compute_odd = true)
 
-        field_coeff = solve_explicit(dom, basis_coeff, fy_even, ccoeffs,
+        field_coeff = evolve(dom, basis_coeff, fy_even, ccoeffs,
             tvals; show_progress = false)
-        field_odd_coeff = solve_explicit(dom, basis_odd_coeff, fy_odd,
+        field_odd_coeff = evolve(dom, basis_odd_coeff, fy_odd,
             ccoeffs, tvals;
             show_progress = false)
 
@@ -723,7 +723,7 @@ include("fixtures.jl")
             eachindex(dom.K))
         @test any(k -> eltype(basis_odd_coeff.Bk[k]) === Complex{BigFloat},
             eachindex(dom.K))
-        @test_throws ArgumentError solve_explicit(dom, basis_coeff, fy_odd,
+        @test_throws ArgumentError evolve(dom, basis_coeff, fy_odd,
             ccoeffs, tvals;
             show_progress = false)
 
@@ -1008,15 +1008,15 @@ include("fixtures.jl")
         c0, ce, co = StirMix.normal_mode_decomposition(f, dom.x; Lx = 2 * L * π)
         Ccoeffs = vcat(c0 / 2, StirMix.complex_x_coeffs(ce, co))
 
-        basis = spectral_basis(
+        basis = compute_basis(
             :poiseuille, Pe, dom, 100; show_progress = false, compute_odd = true)
 
         # check initial condition in y direction
-        T_serial = solve_explicit(dom, basis, g, Ccoeffs, tvals;
+        T_serial = evolve(dom, basis, g, Ccoeffs, tvals;
             show_progress = false, parallel = false)
-        T_parallel = solve_explicit(dom, basis, g, Ccoeffs, tvals;
+        T_parallel = evolve(dom, basis, g, Ccoeffs, tvals;
             show_progress = false)
-        T_zero_ave_flow = solve_explicit(dom, basis, g, Ccoeffs, tvals;
+        T_zero_ave_flow = evolve(dom, basis, g, Ccoeffs, tvals;
             β0 = newβ0, # <---- can manually specify cross-stream flow average
             show_progress = false)
 
@@ -1048,13 +1048,13 @@ include("fixtures.jl")
         c0, ce, co = StirMix.normal_mode_decomposition(f, dom.x; Lx = 2π * L)
         Ccoeffs = vcat(c0 / 2, StirMix.complex_x_coeffs(ce, co))
 
-        basis = spectral_basis(:poiseuille, Pe, dom, 100; show_progress = false,
+        basis = compute_basis(:poiseuille, Pe, dom, 100; show_progress = false,
             compute_odd = true)
-        T_serial = solve_explicit(dom, basis, g, Ccoeffs, tvals;
+        T_serial = evolve(dom, basis, g, Ccoeffs, tvals;
             show_progress = false, parallel = false)
-        T_parallel = solve_explicit(dom, basis, g, Ccoeffs, tvals;
+        T_parallel = evolve(dom, basis, g, Ccoeffs, tvals;
             show_progress = false)
-        T_zero_ave_flow = solve_explicit(dom, basis, g, Ccoeffs, tvals;
+        T_zero_ave_flow = evolve(dom, basis, g, Ccoeffs, tvals;
             β0 = newβ0, # <---- can manually specify cross-stream flow average
             show_progress = false)
 
@@ -1091,7 +1091,7 @@ include("fixtures.jl")
         L = 100
         dom = domain(L, M, Nx, Ny)
         tvals = [0.0, 0.1]
-        basis = spectral_basis(
+        basis = compute_basis(
             :cos, Pe, dom, 100; compute_odd = true, show_progress = false)
         @testset "Case 1: separable gaussian stripe IVP" begin
             # Initial condition in cross-stream direction
@@ -1103,7 +1103,7 @@ include("fixtures.jl")
             # get 2D initial condition from separable components
             Z = g * transpose(f)
 
-            T = solve_explicit(dom, basis, Z, tvals; β0 = 0)
+            T = evolve(dom, basis, Z, tvals; β0 = 0)
             @test size(T) == (length(tvals), length(dom.y), length(dom.x))
             @test isapprox(T[1, :, :], Z; atol = 1e-3, rtol = 1e-3)
         end
@@ -1123,7 +1123,7 @@ include("fixtures.jl")
             Z1 = g1 * f1'
             Z2 = g2 * f2'
             Zn = Z .* (Z1 + Z2)
-            T = solve_explicit(dom, basis, Zn, tvals; β0 = 0)
+            T = evolve(dom, basis, Zn, tvals; β0 = 0)
             @test size(T) == (length(tvals), length(dom.y), length(dom.x))
             @test isapprox(T[1, :, :], Zn; atol = 1e-4, rtol = 1e-1)
         end
@@ -1151,14 +1151,14 @@ include("fixtures.jl")
         # (BUG-005): Pe = 25 keeps |q| ≤ 1000, as Pe = 100 does for :cos
         bases_lin = identical_bases_iter(:linear, dom, 25, ft, 100; nt = 1)
 
-        T_iter = solve_explicit(dom, bases, Z, tvals; show_progress = false)
-        T_cont = solve_explicit(dom, bases.basis[1], Z, tvals; show_progress = false)
+        T_iter = evolve(dom, bases, Z, tvals; show_progress = false)
+        T_cont = evolve(dom, bases.basis[1], Z, tvals; show_progress = false)
         diff = abs.(T_iter[end, :, :] - T_cont[end, :, :])
 
         @test isapprox(diff, zero(diff); atol = 1e-4, norm = x -> maximum(abs, x))
 
-        T_iter = solve_explicit(dom, bases_lin, Z, tvals; show_progress = false)
-        T_cont = solve_explicit(dom, bases_lin.basis[end], Z, tvals; show_progress = false)
+        T_iter = evolve(dom, bases_lin, Z, tvals; show_progress = false)
+        T_cont = evolve(dom, bases_lin.basis[end], Z, tvals; show_progress = false)
         diff = abs.(T_iter[end, :, :] - T_cont[end, :, :])
         @test isapprox(diff, zero(diff); atol = 1e-4, norm = x -> maximum(abs, x))
     end
@@ -1176,16 +1176,18 @@ include("fixtures.jl")
         Cmodes = zero(dom.K)
         Cmodes[ik] = 1
 
-        T_c = evolve_explicit_avg(
-            dom, bases.basis[1], g_c, Cmodes, tvals; show_progress = false)
-        T_iter = evolve_explicit_avg(dom, bases, g_c, Cmodes, tvals; show_progress = false)
+        T_c = evolve(
+            dom, bases.basis[1], g_c, Cmodes, tvals; xs_average = true, show_progress = false)
+        T_iter = evolve(
+            dom, bases, g_c, Cmodes, tvals; xs_average = true, show_progress = false)
 
         ik = 4
         Cmodes = zero(dom.K)
         Cmodes[ik] = 1
-        T_c = evolve_explicit_avg(
-            dom, bases.basis[1], g_c, Cmodes, tvals; show_progress = false)
-        T_iter = evolve_explicit_avg(dom, bases, g_c, Cmodes, tvals; show_progress = false)
+        T_c = evolve(
+            dom, bases.basis[1], g_c, Cmodes, tvals; xs_average = true, show_progress = false)
+        T_iter = evolve(
+            dom, bases, g_c, Cmodes, tvals; xs_average = true, show_progress = false)
 
         diff = T_c .- T_iter
         @test isapprox(diff, zero(diff); atol = 1e-10, norm = x -> maximum(abs, x))
@@ -1203,9 +1205,10 @@ include("fixtures.jl")
         Cmodes[2] = 0.5 + 0.5im
         Cmodes[4] = 0.3
 
-        T_c = evolve_explicit_avg(
-            dom, bases.basis[1], g_c, Cmodes, tvals; show_progress = false)
-        T_iter = evolve_explicit_avg(dom, bases, g_c, Cmodes, tvals; show_progress = false)
+        T_c = evolve(
+            dom, bases.basis[1], g_c, Cmodes, tvals; xs_average = true, show_progress = false)
+        T_iter = evolve(
+            dom, bases, g_c, Cmodes, tvals; xs_average = true, show_progress = false)
 
         @test maximum(abs.(T_iter .- T_c)) ≤ 1e-12
     end
@@ -1223,9 +1226,10 @@ include("fixtures.jl")
         Cmodes[2] = 0.5 + 0.5im
         Cmodes[4] = 0.3
 
-        T_c = evolve_explicit_avg(
-            dom, bases.basis[1], g_c, Cmodes, tvals; show_progress = false)
-        T_iter = evolve_explicit_avg(dom, bases, g_c, Cmodes, tvals; show_progress = false)
+        T_c = evolve(
+            dom, bases.basis[1], g_c, Cmodes, tvals; xs_average = true, show_progress = false)
+        T_iter = evolve(
+            dom, bases, g_c, Cmodes, tvals; xs_average = true, show_progress = false)
 
         @test size(T_iter) == size(T_c)
         @test maximum(abs.(T_iter .- T_c)) ≤ 1e-12
@@ -1239,13 +1243,13 @@ include("fixtures.jl")
         Cmodes[4] = 0.3
         fx = StirMix.reconstruct_from_complex_coeffs(dom.x, 2π * dom.K, Cmodes)
         for flow in (:linear, :cos)
-            basis = spectral_basis(flow, 100, dom, 60; show_progress = false,
+            basis = compute_basis(flow, 100, dom, 60; show_progress = false,
                 compute_odd = true)
             for y0 in (π / 2, 2.4)   # define centering via y0
                 g = @. exp(-((dom.y - 2y0)^2) / 0.8)  # y0 is the centre in ỹ
-                T_avg = evolve_explicit_avg(dom, basis, g, Cmodes, tvals;
+                T_avg = evolve(dom, basis, g, Cmodes, tvals; xs_average = true,
                     show_progress = false)
-                T_2d = solve_explicit(dom, basis, g * transpose(fx), tvals;
+                T_2d = evolve(dom, basis, g * transpose(fx), tvals;
                     show_progress = false)
                 y_mean = dropdims(sum(T_2d; dims = 2); dims = 2) ./ length(dom.y)
                 @test maximum(abs.(T_avg .- y_mean)) ≤ 1e-12
@@ -1258,7 +1262,7 @@ include("fixtures.jl")
         # back into the basis, which holds the Pe > 0 spectrum for both signs.
         # fresh bases (mk), not a fixture: the test checks that a basis is left unchanged
         dom = fixture(:dom)
-        mk() = spectral_basis(:cos, 1.0, dom, 10; show_progress = false,
+        mk() = compute_basis(:cos, 1.0, dom, 10; show_progress = false,
             compute_odd = true)
         C = zeros(ComplexF64, length(dom.K))
         C[2] = 0.5 + 0.5im
@@ -1268,12 +1272,12 @@ include("fixtures.jl")
         kw = (; show_progress = false, parallel = false)
         y_mean(T) = dropdims(sum(T; dims = 2); dims = 2) ./ length(dom.y)
 
-        ref = y_mean(solve_explicit(dom, mk(), g * transpose(fx), tv; Pe = -1.0, kw...))
+        ref = y_mean(evolve(dom, mk(), g * transpose(fx), tv; Pe = -1.0, kw...))
         b = mk()
         an0 = deepcopy(b.an)
-        A1 = evolve_explicit_avg(dom, b, g, C, tv; Pe = -1.0, kw...)
+        A1 = evolve(dom, b, g, C, tv; xs_average = true, Pe = -1.0, kw...)
         @test b.an == an0
-        A2 = evolve_explicit_avg(dom, b, g, C, tv; Pe = -1.0, kw...)
+        A2 = evolve(dom, b, g, C, tv; xs_average = true, Pe = -1.0, kw...)
         @test maximum(abs.(A1 .- ref)) ≤ 1e-12
         @test maximum(abs.(A2 .- ref)) ≤ 1e-12
     end
@@ -1284,8 +1288,8 @@ include("fixtures.jl")
         dom = fixture(:dom)
         tvals = range(0.05, 1.0, length = 20)
         ft = [isodd(cld(i, 5)) ? 1.0 : -1.0 for i in eachindex(tvals)]
-        bases, _ = capture_stderr(() -> StirMix.compute_bases(
-            :cos, dom, 1.0, ft, 10; nt = 1))
+        bases, _ = capture_stderr(() -> compute_basis(
+            :cos, 1.0, dom, ft, 10; nt = 1))
         @test bases.indT == [(1, 5), (6, 10), (11, 15), (16, 20)]
 
         Lx = dom.x[end] - dom.x[1] + dom.x[2] - dom.x[1]
@@ -1296,12 +1300,12 @@ include("fixtures.jl")
         # Manually construct the piece-wise evolution for comparison
         Tj, t0 = T0, 0.0
         for (i1, i2) in [(1, 5), (6, 10), (11, 15), (16, 20)]
-            Tn = solve_explicit(dom, b, Tj, collect(tvals[i1:i2]) .- t0;
+            Tn = evolve(dom, b, Tj, collect(tvals[i1:i2]) .- t0;
                 Pe = ft[i1], show_progress = false)
             ref[i1:i2, :, :] .= Tn
             Tj, t0 = Tn[end, :, :], tvals[i2]
         end
-        T = solve_explicit(dom, bases, T0, tvals; show_progress = false)
+        T = evolve(dom, bases, T0, tvals; show_progress = false)
         @test maximum(abs.(T .- ref)) ≤ 1e-12
     end
 
@@ -1315,10 +1319,10 @@ include("fixtures.jl")
             @test isapprox(2π .* dom.K, (0:16) ./ L; rtol = 1e-14)
             # pure diffusion (Pe = 0): one cycle across x decays at 1/L², one cycle
             # across y at 1. On the square (L = 1) the two are equal.
-            basis = spectral_basis(:cos, 0.0, dom, 20; show_progress = false)
-            Tx = solve_explicit(dom, basis, [cos(x / L) for y in dom.y, x in dom.x],
+            basis = compute_basis(:cos, 0.0, dom, 20; show_progress = false)
+            Tx = evolve(dom, basis, [cos(x / L) for y in dom.y, x in dom.x],
                 [0.0, t]; show_progress = false)
-            Ty = solve_explicit(dom, basis, [cos(y) for y in dom.y, x in dom.x],
+            Ty = evolve(dom, basis, [cos(y) for y in dom.y, x in dom.x],
                 [0.0, t]; show_progress = false)
             @test isapprox(decay_rate(Tx, t), 1 / L^2; rtol = 1e-10)
             @test isapprox(decay_rate(Ty, t), 1.0; rtol = 1e-10)
@@ -1328,18 +1332,18 @@ include("fixtures.jl")
         # aspect ratio (dom.L, not the grid period). The averaged path uses dom
         # directly, so the 2-D y-mean must match it.
         dom = domain(4, 1, 64, 32)
-        basis = spectral_basis(:linear, 10, dom, 40; show_progress = false,
+        basis = compute_basis(:linear, 10, dom, 40; show_progress = false,
             compute_odd = true)
         @test basis.even_extension
         tvals = range(0, 0.2, length = 5)
         C = zeros(ComplexF64, length(dom.K))
         C[2] = 1
         g = @. exp(-((dom.y - π / 2)^2) / 0.2)
-        T_avg = evolve_explicit_avg(dom, basis, g, C, tvals; show_progress = false)
+        T_avg = evolve(dom, basis, g, C, tvals; xs_average = true, show_progress = false)
         fx = StirMix.reconstruct_from_complex_coeffs(dom.x, 2π * dom.K, C)
         ymean(T) = dropdims(sum(T; dims = 2); dims = 2) ./ length(dom.y)
-        T_T0 = solve_explicit(dom, basis, g * transpose(fx), tvals; show_progress = false)
-        T_fy = solve_explicit(dom, basis, g, C, tvals; show_progress = false)
+        T_T0 = evolve(dom, basis, g * transpose(fx), tvals; show_progress = false)
+        T_fy = evolve(dom, basis, g, C, tvals; show_progress = false)
         @test maximum(abs.(T_avg .- ymean(T_T0))) ≤ 1e-12
         @test maximum(abs.(T_avg .- ymean(T_fy))) ≤ 1e-12
 
@@ -1348,14 +1352,14 @@ include("fixtures.jl")
         mktempdir() do tmp
             path = joinpath(tmp, "old-convention.jld2")
             d = domain(1, 1, 8, 16)
-            spectral_basis(:cos, 1.0, d, 10; show_progress = false,
+            compute_basis(:cos, 1.0, d, 10; show_progress = false,
                 filename = path, spectral_io = :write)
-            @test spectral_basis(:cos, 1.0, d, 10; filename = path,
+            @test compute_basis(:cos, 1.0, d, 10; filename = path,
                 spectral_io = :read) isa StirMix.SpectralBasis
             jldopen(path, "a+") do f
                 delete!(f, "meta/x_period_convention")
             end
-            @test_throws ArgumentError spectral_basis(:cos, 1.0, d, 10;
+            @test_throws ArgumentError compute_basis(:cos, 1.0, d, 10;
                 filename = path, spectral_io = :read)
         end
     end
@@ -1365,8 +1369,8 @@ include("fixtures.jl")
         # longer doubles β0 for the even extension
         Pe = 10
         dom = domain(1, 1, 10, 10)
-        basis_tri = spectral_basis(:triangular, Pe, dom, 10; show_progress = false)
-        basis_lin = spectral_basis(:linear, Pe, dom, 10; show_progress = false)
+        basis_tri = compute_basis(:triangular, Pe, dom, 10; show_progress = false)
+        basis_lin = compute_basis(:linear, Pe, dom, 10; show_progress = false)
         @test basis_lin.even_extension && !basis_tri.even_extension
         @test basis_lin.β0 == basis_tri.β0 == 1.0
     end
@@ -1388,10 +1392,10 @@ include("fixtures.jl")
                 [exp(-t) * cos(yy) + exp(-t * (L^2 + 4)) * cos(L * xx) * cos(2yy) +
                  exp(-4L^2 * t) * sin(2L * xx) for yy in y, xx in x]
             end
-            basis0 = spectral_basis(Up, 0.0, dom, 60; show_progress = false,
+            basis0 = compute_basis(Up, 0.0, dom, 60; show_progress = false,
                 compute_odd = true)
             @test !basis0.even_extension
-            T = solve_explicit(dom, basis0, T0, tv; show_progress = false)
+            T = evolve(dom, basis0, T0, tv; show_progress = false)
             for i in eachindex(tv)
                 @test maximum(abs.(T[i, :, :] .- exact(tv[i]))) ≤ 1e-12
             end
@@ -1399,11 +1403,11 @@ include("fixtures.jl")
             # (b) Pe' = Pe·L with Pe = 10: converged in the truncation cap Ns.
             G0 = [exp(-(yy - π)^2 / 0.5) * (1 + 0.5cos(L * xx)) for yy in y, xx in x]
             tb = [0.0, 0.01, 0.1, 1.0] ./ L^2
-            T100 = solve_explicit(dom,
-                spectral_basis(Up, 10.0 * L, dom, 100; show_progress = false),
+            T100 = evolve(dom,
+                compute_basis(Up, 10.0 * L, dom, 100; show_progress = false),
                 G0, tb; show_progress = false)
-            T200 = solve_explicit(dom,
-                spectral_basis(Up, 10.0 * L, dom, 200; show_progress = false),
+            T200 = evolve(dom,
+                compute_basis(Up, 10.0 * L, dom, 200; show_progress = false),
                 G0, tb; show_progress = false)
             @test maximum(abs.(T100 .- T200)) ≤ 1e-10
         end
@@ -1431,32 +1435,32 @@ include("fixtures.jl")
         @test_throws ArgumentError rot_domain(-1, Nx, Ny)
     end
 
-    @testset "spectral_basis on a RotatedDomain" begin
+    @testset "compute_basis on a RotatedDomain" begin
         Nx, Ny, Ns, Pe = 32, 16, 40, 10.0
         close_eigs(a, b) = all(k -> isapprox(a.an[k], b.an[k]; rtol = 1e-10, atol = 1e-10),
             eachindex(a.an))
 
         # flows that need the even extension are rejected
         rd2 = rot_domain(2, Nx, Ny)
-        @test_throws ArgumentError spectral_basis(
+        @test_throws ArgumentError compute_basis(
             :linear, Pe, rd2, Ns; show_progress = false)
 
         linear = rd2.phys.y ./ 2π
-        @test_throws ArgumentError spectral_basis(
+        @test_throws ArgumentError compute_basis(
             linear, Pe, rd2, Ns; show_progress = false)
 
         # the unrotated flow is sampled on phys.y
-        @test_throws DimensionMismatch spectral_basis(ones(Nx), Pe, rd2, Ns;
+        @test_throws DimensionMismatch compute_basis(ones(Nx), Pe, rd2, Ns;
             show_progress = false)
 
         # grid too coarse for L periods of the flow
-        @test_throws ArgumentError spectral_basis(:cos, Pe, rot_domain(20, Nx, Ny), Ns;
+        @test_throws ArgumentError compute_basis(:cos, Pe, rot_domain(20, Nx, Ny), Ns;
             show_progress = false)
 
         # L = 1: the rotation is the identity
         rd1 = rot_domain(1, Nx, Ny)
-        b_rot = spectral_basis(:cos, Pe, rd1, Ns; show_progress = false)
-        b_nonrot = spectral_basis(:cos, Pe, rd1.solver, Ns; show_progress = false)
+        b_rot = compute_basis(:cos, Pe, rd1, Ns; show_progress = false)
+        b_nonrot = compute_basis(:cos, Pe, rd1.solver, Ns; show_progress = false)
         @test b_rot.Pe == Pe
         @test b_rot.β0 ≈ b_nonrot.β0
         @test ComplexF64.(b_rot.qs) ≈ ComplexF64.(b_nonrot.qs)   # qs has a Union eltype
@@ -1471,8 +1475,8 @@ include("fixtures.jl")
 
         # named and sampled :cos give the same rotated basis; Pe′ = Pe·L
         U = @.((1 - cos(rd2.phys.y))/2)
-        b_named = spectral_basis(:cos, Pe, rd2, Ns; show_progress = false)
-        b_samp = spectral_basis(U, Pe, rd2, Ns; show_progress = false)
+        b_named = compute_basis(:cos, Pe, rd2, Ns; show_progress = false)
+        b_samp = compute_basis(U, Pe, rd2, Ns; show_progress = false)
 
         @test b_named.Pe == 2Pe && b_samp.Pe == 2Pe
         @test !b_named.even_extension
@@ -1481,7 +1485,7 @@ include("fixtures.jl")
         @test close_eigs(b_named, b_samp)
     end
 
-    @testset "solve_explicit on a RotatedDomain" begin
+    @testset "evolve on a RotatedDomain" begin
         Pe, Ns, Δt = 10.0, 60, 0.1
         maxdiff(A, B) = maximum(abs.(A .- B))
         # pure diffusion of a 1-D profile f on a periodic grid x of period P
@@ -1503,25 +1507,25 @@ include("fixtures.jl")
 
         # strip initial condition
         g = @. exp(-dom.x^2 / 0.5)                       # strip profile
-        b_still = spectral_basis(:cos, 0.0, dom, Ns; show_progress = false)
-        b_flow = spectral_basis(:cos, Pe, dom, Ns; show_progress = false)
-        b_rot = spectral_basis(:cos, Pe, rd, Ns; show_progress = false)
+        b_still = compute_basis(:cos, 0.0, dom, Ns; show_progress = false)
+        b_flow = compute_basis(:cos, Pe, dom, Ns; show_progress = false)
+        b_rot = compute_basis(:cos, Pe, rd, Ns; show_progress = false)
 
         # reference, unrotated solver only: g(x); Δt no flow, then Δt with U(y) x̂
         R0 = repeat(transpose(g), length(dom.y), 1)
-        R1 = solve_explicit(dom, b_still, R0, [Δt]; show_progress = false)[1, :, :]
-        R2 = solve_explicit(dom, b_flow, R1, [Δt]; show_progress = false)[1, :, :]
+        R1 = evolve(dom, b_still, R0, [Δt]; show_progress = false)[1, :, :]
+        R2 = evolve(dom, b_flow, R1, [Δt]; show_progress = false)[1, :, :]
 
         # mirror: g(y − π); Δt with U(y) x̂ (inert on a field uniform in x), then Δt
         # with the rotated flow
         M0 = Matrix(transpose(R0))
-        M1 = solve_explicit(dom, b_flow, M0, [Δt]; show_progress = false)[1, :, :]
-        M2 = solve_explicit(rd, b_rot, M1, [Δt]; show_progress = false)[1, :, :]
+        M1 = evolve(dom, b_flow, M0, [Δt]; show_progress = false)[1, :, :]
+        M2 = evolve(rd, b_rot, M1, [Δt]; show_progress = false)[1, :, :]
         # stage 1 is pure diffusion in both
         @test maxdiff(R1[1, :], diffused(g, dom.x, 2π, Δt)) ≤ 1e-12
         @test maxdiff(M1, transpose(R1)) ≤ 1e-12
         # the rotated advection reproduces the unrotated one, transposed
-        R2_still = solve_explicit(dom, b_still, R0, [2Δt]; show_progress = false)[1, :, :]
+        R2_still = evolve(dom, b_still, R0, [2Δt]; show_progress = false)[1, :, :]
         @test maxdiff(R2, R2_still) > 1e-2    # the flow did act
         @test maxdiff(M2, transpose(R2)) ≤ 1e-12
 
@@ -1529,13 +1533,13 @@ include("fixtures.jl")
         L = 2
         rd = rot_domain(L, 32, 16)
         x, y = rd.phys.x, rd.phys.y
-        b2 = spectral_basis(:cos, Pe, rd, Ns; show_progress = false, compute_odd = true)
+        b2 = compute_basis(:cos, Pe, rd, Ns; show_progress = false, compute_odd = true)
         tv = [0.0, 0.05, 0.2]
 
         # time scaling and grid map: a field varying only in x is not advected by
         # v(x) ŷ and diffuses on the period 2πL
         fx = @. cos(x / L) + 0.5cos(x)
-        T = solve_explicit(rd, b2, repeat(transpose(fx), length(y), 1), tv;
+        T = evolve(rd, b2, repeat(transpose(fx), length(y), 1), tv;
             show_progress = false)
         for (i, t) in enumerate(tv)
             @test maxdiff(T[i, 1, :], diffused(fx, x, 2π * L, t)) ≤ 1e-12
@@ -1545,12 +1549,12 @@ include("fixtures.jl")
         # implementation check: a hand-built unrotated run on domain(1/L, …) with the
         # remapped flow, Pe·L, t/L² and the transposed initial condition
         T0 = [exp(-(yy - 2.0)^2 / 0.3) * (1 + 0.5cos(xx / L)) for yy in y, xx in x]
-        T_rot = solve_explicit(rd, b2, T0, tv; show_progress = false)
+        T_rot = evolve(rd, b2, T0, tv; show_progress = false)
         dom′ = domain(1 / L, 1, length(y), length(x))
         U′ = @. (1 - (-1)^(L - 1) * cos(L * dom′.y)) / 2
-        b′ = spectral_basis(U′, Pe * L, dom′, Ns; show_progress = false,
+        b′ = compute_basis(U′, Pe * L, dom′, Ns; show_progress = false,
             compute_odd = true)
-        T_hand = solve_explicit(dom′, b′, Matrix(transpose(T0)), tv ./ L^2;
+        T_hand = evolve(dom′, b′, Matrix(transpose(T0)), tv ./ L^2;
             show_progress = false)
         @test maxdiff(T_rot, permutedims(T_hand, (1, 3, 2))) ≤ 1e-12
 
@@ -1560,29 +1564,29 @@ include("fixtures.jl")
         C = zeros(ComplexF64, length(rd.solver.K))
         C[1], C[2], C[3] = 1.0, 0.5, -0.3im
         fy = @. 1 + 0.5cos(y) + 0.3sin(2y)
-        T_coef = solve_explicit(rd, b2, fxp, C, tv; show_progress = false)
-        T_full = solve_explicit(rd, b2, fy * transpose(fxp), tv; show_progress = false)
+        T_coef = evolve(rd, b2, fxp, C, tv; show_progress = false)
+        T_full = evolve(rd, b2, fy * transpose(fxp), tv; show_progress = false)
         @test maxdiff(T_coef, T_full) ≤ 1e-12
 
         # sign: Pe < 0 is the Pe > 0 solution reflected in y (y -> 2π − y), and the
         # flow carries the scalar along +y for Pe > 0
-        b2_neg = spectral_basis(:cos, -Pe, rd, Ns; show_progress = false,
+        b2_neg = compute_basis(:cos, -Pe, rd, Ns; show_progress = false,
             compute_odd = true)
-        T_neg = solve_explicit(rd, b2_neg, T0, tv; show_progress = false)
-        T_refl = solve_explicit(rd, b2, reverse(T0; dims = 1), tv; show_progress = false)
+        T_neg = evolve(rd, b2_neg, T0, tv; show_progress = false)
+        T_refl = evolve(rd, b2, reverse(T0; dims = 1), tv; show_progress = false)
         @test maxdiff(T_neg, reverse(T_refl; dims = 2)) ≤ 1e-12
         blob = [exp(-((yy - π)^2 + xx^2) / 0.3) for yy in y, xx in x]
         ycentroid(F) = sum(F .* y) / sum(F)
-        T_pos = solve_explicit(rd, b2, blob, [0.0, 0.02]; show_progress = false)
-        T_negb = solve_explicit(rd, b2_neg, blob, [0.0, 0.02]; show_progress = false)
+        T_pos = evolve(rd, b2, blob, [0.0, 0.02]; show_progress = false)
+        T_negb = evolve(rd, b2_neg, blob, [0.0, 0.02]; show_progress = false)
         @test ycentroid(T_pos[2, :, :]) > ycentroid(T_pos[1, :, :]) + 0.05
         @test ycentroid(T_negb[2, :, :]) < ycentroid(T_negb[1, :, :]) - 0.05
 
         # guards
-        @test_throws ArgumentError solve_explicit(rd,
-            spectral_basis(:linear, Pe, dom′, Ns; show_progress = false), T0, tv;
+        @test_throws ArgumentError evolve(rd,
+            compute_basis(:linear, Pe, dom′, Ns; show_progress = false), T0, tv;
             show_progress = false)
-        @test_throws DimensionMismatch solve_explicit(rd, b2, Matrix(transpose(T0)), tv;
+        @test_throws DimensionMismatch evolve(rd, b2, Matrix(transpose(T0)), tv;
             show_progress = false)
     end
 
@@ -1597,7 +1601,7 @@ include("fixtures.jl")
         g0 = ones(Float64, length(dom.y))
         # uniform in y, single mode in x.
         T0 = g0 * transpose(f0)
-        solve(d, bb, F, τ) = solve_explicit(d, bb, F, τ; show_progress = false)
+        solve(d, bb, F, τ) = evolve(d, bb, F, τ; show_progress = false)
 
         # one segment: identical to the non-rotated solve
         tv = range(0.05; step = 0.05, length = 5)
@@ -1650,7 +1654,7 @@ include("fixtures.jl")
         dom = rd.phys
         Δy = 2π / N
         tv = [0.02, 0.05]
-        solve(d, bb, F, τ; kw...) = solve_explicit(d, bb, F, τ; show_progress = false,
+        solve(d, bb, F, τ; kw...) = evolve(d, bb, F, τ; show_progress = false,
             kw...)
 
         # helper: nearest whole number of grid steps
@@ -1677,7 +1681,7 @@ include("fixtures.jl")
 
         # exact against a directly built basis: (1 − cos y)/2 shifted by π is
         # (1 + cos y)/2, which is even about the channel centre
-        b_π = spectral_basis((1 .+ cos.(dom.y)) ./ 2, Pe, dom, Ns;
+        b_π = compute_basis((1 .+ cos.(dom.y)) ./ 2, Pe, dom, Ns;
             show_progress = false, compute_odd = true)
         @test maxdiff(solve(dom, b, T0, tv; shift = π), solve(dom, b_π, T0, tv)) ≤ 1e-12
 
@@ -1700,7 +1704,7 @@ include("fixtures.jl")
         # rotated method: shift π along x against a rotated basis built from
         # (1 + cos y)/2
         b_rot = fixture(:square_cos_rot)
-        b_rotπ = spectral_basis((1 .+ cos.(dom.y)) ./ 2, Pe, rd, Ns;
+        b_rotπ = compute_basis((1 .+ cos.(dom.y)) ./ 2, Pe, rd, Ns;
             show_progress = false, compute_odd = true)
         @test maxdiff(solve(rd, b_rot, T0, tv; shift = π), solve(rd, b_rotπ, T0, tv)) ≤
               1e-12
@@ -1749,11 +1753,11 @@ include("fixtures.jl")
         @test_throws ArgumentError solve(dom, b, T0, tv; shift = 2π + 0.1)
         @test_throws ArgumentError solve(rd, b_rot, T0, tv; shift = 2π + 0.1)
         rd2 = fixture(:square_rd2)
-        b_rot2 = spectral_basis(:cos, Pe, rd2, Ns; show_progress = false,
+        b_rot2 = compute_basis(:cos, Pe, rd2, Ns; show_progress = false,
             compute_odd = true)
         T02 = zeros(length(rd2.phys.y), length(rd2.phys.x))
         @test_throws ArgumentError solve(rd2, b_rot2, T02, tv; shift = 2π + 0.1)
-        b_ext = spectral_basis(sin.(dom.y), Pe, dom, Ns; show_progress = false)
+        b_ext = compute_basis(sin.(dom.y), Pe, dom, Ns; show_progress = false)
         @test b_ext.even_extension
         @test_throws ArgumentError solve(dom, b_ext, T0, tv; shift = π)
         @test size(solve(dom, b_ext, T0, tv; shift = 0.0)) == (2, N, N)
@@ -1771,18 +1775,18 @@ include("fixtures.jl")
 
         # Pe = 0 decay rates for :linear on y ∈ [0, 2π] with walls: cos(x) at 1,
         # cos(y) at 1, cos(y/2) at 1/4
-        bl0 = spectral_basis(:linear, 0.0, dom1, Ns; show_progress = false,
+        bl0 = compute_basis(:linear, 0.0, dom1, Ns; show_progress = false,
             compute_odd = true)
         for (g, r) in (((y, x) -> cos(x), 1.0), ((y, x) -> cos(y), 1.0),
             ((y, x) -> cos(y / 2), 0.25))
             T0 = [g(y, x) for y in dom1.y, x in dom1.x]
-            T = solve_explicit(dom1, bl0, T0, [0.0, 0.1]; show_progress = false)
+            T = evolve(dom1, bl0, T0, [0.0, 0.1]; show_progress = false)
             @test rate(T, 0.1)≈r atol=1e-10
         end
         # averaged path, x-mode: fy = 1, f(x) = cos(x)
         C = zeros(ComplexF64, length(dom1.K))
         C[2] = 1.0
-        Tavg = evolve_explicit_avg(dom1, bl0, ones(N), C, [0.0, 0.1];
+        Tavg = evolve(dom1, bl0, ones(N), C, [0.0, 0.1]; xs_average = true,
             show_progress = false)
         @test -log(maximum(abs.(Tavg[2, :])) / maximum(abs.(Tavg[1, :]))) / 0.1≈1.0 atol=1e-10
 
@@ -1801,8 +1805,8 @@ include("fixtures.jl")
         exact(y, x, t) = (exp(-t / 4) * cos(y / 2) + 0.5exp(-t) * cos(y)) *
                          (1 + 0.5exp(-t) * cos(x))
         tv = [0.05, 0.1, 0.2]
-        Tl = solve_explicit(dom1, bl0, T0l, tv; show_progress = false)
-        Tt = solve_explicit(dom2, bt, T0t, tv ./ 4; show_progress = false)
+        Tl = evolve(dom1, bl0, T0l, tv; show_progress = false)
+        Tt = evolve(dom2, bt, T0t, tv ./ 4; show_progress = false)
         for i in eachindex(tv)
             @test maxdiff(Tl[i, :, :], Tt[i, 1:N, :]) ≤ 1e-12
             @test maxdiff(Tl[i, :, :], [exact(y, x, tv[i]) for y in dom1.y, x in dom1.x]) ≤
@@ -1811,7 +1815,8 @@ include("fixtures.jl")
         # averaged path against the y-mean of the mapped triangular solution
         Cl = zeros(ComplexF64, length(dom1.K))
         Cl[1], Cl[2] = 1.0, 0.5
-        Tla = evolve_explicit_avg(dom1, bl0, cos.(dom1.y ./ 2) .+ 0.5cos.(dom1.y), Cl, tv;
+        Tla = evolve(
+            dom1, bl0, cos.(dom1.y ./ 2) .+ 0.5cos.(dom1.y), Cl, tv; xs_average = true,
             show_progress = false)
         for i in eachindex(tv)
             @test maxdiff(Tla[i, :], vec(sum(Tt[i, 1:N, :]; dims = 1)) ./ N) ≤ 1e-12
@@ -1832,16 +1837,16 @@ include("fixtures.jl")
                 even_extension = true, compute_odd = true, show_progress = false)
             b_ext = StirMix.SpectralBasis(de.qs, 1.0, βc, de.an, de.bn, de.Ak, de.Bk,
                 Pe, true)
-            b_dir = spectral_basis(:cos, Pe, dom1, Ns; show_progress = false,
+            b_dir = compute_basis(:cos, Pe, dom1, Ns; show_progress = false,
                 compute_odd = true)
             for T0 in T0s
-                @test maxdiff(solve_explicit(dom1, b_ext, T0, tv; show_progress = false),
-                    solve_explicit(dom1, b_dir, T0, tv; show_progress = false)) ≤ 1e-12
+                @test maxdiff(evolve(dom1, b_ext, T0, tv; show_progress = false),
+                    evolve(dom1, b_dir, T0, tv; show_progress = false)) ≤ 1e-12
             end
             @test maxdiff(
-                evolve_explicit_avg(dom1, b_ext, gπ, Cl, tv;
+                evolve(dom1, b_ext, gπ, Cl, tv; xs_average = true,
                     show_progress = false),
-                evolve_explicit_avg(dom1, b_dir, gπ, Cl, tv; show_progress = false)) ≤
+                evolve(dom1, b_dir, gπ, Cl, tv; xs_average = true, show_progress = false)) ≤
                   1e-12
         end
 
@@ -1849,16 +1854,97 @@ include("fixtures.jl")
         mktempdir() do tmp
             path = joinpath(tmp, "schema1.jld2")
             d8 = domain(1, 1, 8, 16)
-            spectral_basis(:linear, 1.0, d8, 10; show_progress = false,
+            compute_basis(:linear, 1.0, d8, 10; show_progress = false,
                 filename = path, spectral_io = :write)
-            @test spectral_basis(:linear, 1.0, d8, 10; filename = path,
+            @test compute_basis(:linear, 1.0, d8, 10; filename = path,
                 spectral_io = :read) isa StirMix.SpectralBasis
             jldopen(path, "a+") do f
                 delete!(f, "meta/schema_version")
                 f["meta/schema_version"] = 1
             end
-            @test_throws ArgumentError spectral_basis(:linear, 1.0, d8, 10;
+            @test_throws ArgumentError compute_basis(:linear, 1.0, d8, 10;
                 filename = path, spectral_io = :read)
         end
+    end
+
+    @testset "compute_basis: dispatch (TASK-009)" begin
+        dom = fixture(:dom)
+        same(a, b) = all(isequal(getfield(a, f), getfield(b, f))
+        for f in fieldnames(typeof(a)))
+        kw = (; show_progress = false)
+
+        @test same(compute_basis(:cos, 1.0, dom, 10; kw...),
+            StirMix.shear_basis(:cos, 1.0, dom, 10; kw...))
+        U = cos.(dom.y)
+        @test same(compute_basis(U, 1.0, dom, 10; kw...),
+            StirMix.shear_basis(U, 1.0, dom, 10; kw...))
+        rd = fixture(:square_rd)
+        @test same(compute_basis(:cos, 10.0, rd, 10; kw...),
+            StirMix.shear_basis(:cos, 10.0, rd, 10; kw...))
+
+        ft = [0.0, 0.5, 1.0, -1.0]
+        set = compute_basis(:cos, 1.0, dom, ft, 10; nt = 0, kw...)
+        ref = StirMix.shear_iter_bases(:cos, dom, 1.0, ft, 10; nt = 0, kw...)
+        @test set isa StirMix.BasesIter
+        @test all(same(a, b) for (a, b) in zip(set.basis, ref.basis))
+        @test all(isequal(set[f], ref[f]) for f in (:nft, :Pes, :vals, :ivals, :indT))
+
+        # Ns forgotten: ft must not reach shear_basis as Ns
+        @test_throws MethodError compute_basis(:cos, 1.0, dom, ft)
+        @test_throws MethodError compute_basis(U, 1.0, dom, ft)
+
+        # the public API is compute_basis and evolve; the old names are gone
+        @test :compute_basis in names(StirMix)
+        @test :evolve in names(StirMix)
+        for old in (:spectral_basis, :compute_bases, :solve_explicit, :evolve_explicit_avg)
+            @test !isdefined(StirMix, old)
+        end
+        @test :shear_basis ∉ names(StirMix)
+        @test :shear_iter_bases ∉ names(StirMix)
+    end
+
+    @testset "evolve: xs_average dispatch (TASK-009)" begin
+        dom = fixture(:dom)
+        b = fixture(:cos)
+        kw = (; show_progress = false)
+        fy = cos.(dom.y)
+        C = ones(ComplexF64, length(dom.K))
+        tv = 0.0:0.05:0.15
+        T0 = fy * transpose(cos.(dom.x ./ dom.L))
+
+        # profile form: the keyword selects the path
+        @test evolve(dom, b, fy, C, tv; kw...) ==
+              StirMix._shear_evolve_2d(dom, b, fy, C, tv; kw...)
+        @test evolve(dom, b, fy, C, tv; xs_average = true, kw...) ==
+              StirMix._shear_evolve_avg(dom, b, fy, C, tv; kw...)
+        @test size(evolve(dom, b, fy, C, tv; xs_average = true, kw...)) ==
+              (length(tv), length(dom.x))
+        for bad in ((; modal = true), (; compute_Φky = true), (; shift = 0.0))
+            @test_throws ArgumentError evolve(dom, b, fy, C, tv; xs_average = true,
+                kw..., bad...)
+        end
+
+        # T0 form: 2-D only
+        @test evolve(dom, b, T0, tv; kw...) ==
+              StirMix._shear_evolve_2d(dom, b, T0, tv; kw...)
+        @test_throws ArgumentError evolve(dom, b, T0, tv; xs_average = true, kw...)
+
+        # time-varying bases: T0 is 2-D only, the profile form is averaged only
+        bases = compute_basis(:cos, 1.0, dom, [1.0, 1.0, -1.0, -1.0], 10; nt = 0, kw...)
+        @test evolve(dom, bases, T0, tv; kw...) ==
+              StirMix._shear_evolve_2d(dom, bases, T0, tv; kw...)
+        @test_throws ArgumentError evolve(dom, bases, T0, tv; xs_average = true, kw...)
+        @test evolve(dom, bases, fy, C, tv; xs_average = true, kw...) ==
+              StirMix._shear_evolve_avg(dom, bases, fy, C, tv; kw...)
+        @test_throws ArgumentError evolve(dom, bases, fy, C, tv; kw...)
+
+        # rotated flows: 2-D only
+        rd = fixture(:square_rd)
+        rb = fixture(:square_cos_rot)
+        T0r = zeros(length(rd.phys.y), length(rd.phys.x))
+        fx = ones(length(rd.phys.x))
+        Cr = ones(ComplexF64, length(rd.solver.K))
+        @test_throws ArgumentError evolve(rd, rb, T0r, tv; xs_average = true, kw...)
+        @test_throws ArgumentError evolve(rd, rb, fx, Cr, tv; xs_average = true, kw...)
     end
 end

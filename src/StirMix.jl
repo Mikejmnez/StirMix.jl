@@ -18,9 +18,7 @@ include("reconstruction.jl")
 export domain,
        renewing_flows,
        rot_domain,
-       spectral_basis,
-       compute_bases,
-       solve_explicit,
-       evolve_explicit_avg
+       compute_basis,
+       evolve
 
 end
