@@ -108,13 +108,17 @@ Keys are zero-padded to keep the on-disk layout easy to inspect. The key width
 is computed from the number of entries as `max(6, ndigits(length(values)))`, so
 small files keep keys like `000001`, while files with one million or more
 entries use wider keys. The chosen width is stored in `data/<name>/key_width`.
+
+`root` is a group prefix ending in `/` (for example `"level/000001/"` in a file of
+bases written by `compute_bases`). The default `""` gives the single-basis layout.
 """
-function _write_spectral_entries!(f, name::AbstractString, values)
+function _write_spectral_entries!(
+        f, name::AbstractString, values; root::AbstractString = "")
     width = _spectral_entry_key_width(length(values))
-    f["data/$name/length"] = length(values)
-    f["data/$name/key_width"] = width
+    f["$(root)data/$name/length"] = length(values)
+    f["$(root)data/$name/key_width"] = width
     for k in eachindex(values)
-        f[_spectral_entry_key(name, k, width)] = values[k]
+        f[_spectral_entry_key(name, k, width; root = root)] = values[k]
     end
     return nothing
 end
@@ -142,10 +146,11 @@ Build the JLD2 dataset key for entry `k` in ragged entry group `name`.
 and is stored as `data/<name>/key_width` when writing. The default width of 6
 keeps reads compatible with files written before `key_width` existed.
 """
-function _spectral_entry_key(name::AbstractString, k::Integer, width::Integer = 6)
+function _spectral_entry_key(name::AbstractString, k::Integer, width::Integer = 6;
+        root::AbstractString = "")
     width > 0 ||
         throw(ArgumentError("spectral entry key width must be positive; got $width"))
-    return "data/$name/$(lpad(k, width, '0'))"
+    return "$(root)data/$name/$(lpad(k, width, '0'))"
 end
 
 function _require_spectral_key(f, key::AbstractString)
@@ -160,8 +165,8 @@ function _read_optional_meta(f, key::AbstractString)
     return _require_spectral_key(f, "meta/$key")
 end
 
-function _read_spectral_key_width(f, name::AbstractString)
-    width_key = "data/$name/key_width"
+function _read_spectral_key_width(f, name::AbstractString; root::AbstractString = "")
+    width_key = "$(root)data/$name/key_width"
     return haskey(f, width_key) ? Int(f[width_key]) : 6
 end
 
@@ -173,13 +178,15 @@ Read `n` ragged spectral entries from `data/<name>`.
 This helper performs schema-presence checks only. It does not validate element
 types, dimensions, or parameter metadata. New files store
 `data/<name>/key_width`; files written before that field existed are read with
-the original width of 6.
+the original width of 6. `root` is the group prefix of `_write_spectral_entries!`.
 """
-function _read_spectral_entries(f, name::AbstractString, n::Integer)
+function _read_spectral_entries(f, name::AbstractString, n::Integer;
+        root::AbstractString = "")
     values = Vector{Any}(undef, n)
-    width = _read_spectral_key_width(f, name)
+    width = _read_spectral_key_width(f, name; root = root)
     for k in 1:n
-        values[k] = _require_spectral_key(f, _spectral_entry_key(name, k, width))
+        values[k] = _require_spectral_key(
+            f, _spectral_entry_key(name, k, width; root = root))
     end
     return values
 end
@@ -201,6 +208,7 @@ function open_metadata(filename::AbstractString)
         throw(ArgumentError("filename does not exist: $filename"))
 
     return jldopen(filename, "r") do f
+        _reject_bases_set_file(f, filename)
         has_odd = Bool(_require_spectral_key(f, "data/has_odd"))
         key_widths = has_odd ?
                      (;
@@ -255,54 +263,122 @@ or the complete new file. This function is meant to run after spectral
 computation, never inside the threaded q-batch loop.
 """
 function _write_spectral_data(path::AbstractString, basis::SpectralBasis, meta)
+    _atomic_jld2_write(path) do f
+        _write_version_meta!(f)
+        _write_call_meta!(f, meta)
+        _write_basis_arrays!(f, basis)
+    end
+    return nothing
+end
+
+"""
+    _atomic_jld2_write(write!, path)
+
+Run `write!(f)` on a new JLD2 file in the directory of `path`, then move it to
+`path`. Callers see either the old file or the complete new one; on an error the
+temporary file is removed and the error is rethrown.
+"""
+function _atomic_jld2_write(write!, path::AbstractString)
     dir = dirname(path)
     isempty(dir) && (dir = ".")
     isdir(dir) || mkpath(dir)
 
     tmp = tempname(dir)
-    has_odd = basis.bn !== nothing && basis.Bk !== nothing
-
     try
-        jldopen(tmp, "w") do f
-            f["meta/schema_version"] = _SPECTRAL_DATA_SCHEMA_VERSION
-            f["meta/stirmix_version"] = _stirmix_version_string()
-            f["meta/julia_version"] = string(VERSION)
-
-            f["meta/Pe"] = meta.Pe
-            _write_optional_meta!(f, "Ns", meta.Ns)
-            f["meta/precision_policy"] = meta.precision_policy
-            _write_optional_meta!(f, "qc0", meta.qc0)
-            _write_optional_meta!(f, "qc", meta.qc)
-            f["meta/compute_odd"] = meta.compute_odd
-            f["meta/even_extension"] = meta.even_extension
-            f["meta/domain_L"] = meta.domain_L
-            f["meta/x_period_convention"] = _X_PERIOD_CONVENTION
-            f["meta/domain_M"] = meta.domain_M
-            f["meta/domain_Nx"] = meta.domain_Nx
-            f["meta/domain_Ny"] = meta.domain_Ny
-            f["meta/K"] = meta.K
-            f["meta/beta0"] = meta.beta0
-            f["meta/beta"] = meta.beta
-            f["meta/bigfloat_precision_bits_at_write"] = meta.bigfloat_precision_bits_at_write
-
-            f["data/nk"] = length(basis.qs)
-            f["data/has_odd"] = has_odd
-            _write_spectral_entries!(f, "qs", basis.qs)
-            _write_spectral_entries!(f, "an", basis.an)
-            _write_spectral_entries!(f, "Ak", basis.Ak)
-
-            if has_odd
-                _write_spectral_entries!(f, "bn", basis.bn)
-                _write_spectral_entries!(f, "Bk", basis.Bk)
-            end
-        end
-
+        jldopen(write!, tmp, "w")
         mv(tmp, path; force = true)
     catch
         isfile(tmp) && rm(tmp; force = true)
         rethrow()
     end
+    return nothing
+end
 
+function _write_version_meta!(f)
+    f["meta/schema_version"] = _SPECTRAL_DATA_SCHEMA_VERSION
+    f["meta/stirmix_version"] = _stirmix_version_string()
+    f["meta/julia_version"] = string(VERSION)
+    return nothing
+end
+
+# The call context of `_spectral_io_metadata`, written under `meta/`.
+function _write_call_meta!(f, meta)
+    f["meta/Pe"] = meta.Pe
+    _write_optional_meta!(f, "Ns", meta.Ns)
+    f["meta/precision_policy"] = meta.precision_policy
+    _write_optional_meta!(f, "qc0", meta.qc0)
+    _write_optional_meta!(f, "qc", meta.qc)
+    f["meta/compute_odd"] = meta.compute_odd
+    f["meta/even_extension"] = meta.even_extension
+    f["meta/domain_L"] = meta.domain_L
+    f["meta/x_period_convention"] = _X_PERIOD_CONVENTION
+    f["meta/domain_M"] = meta.domain_M
+    f["meta/domain_Nx"] = meta.domain_Nx
+    f["meta/domain_Ny"] = meta.domain_Ny
+    f["meta/K"] = meta.K
+    f["meta/beta0"] = meta.beta0
+    f["meta/beta"] = meta.beta
+    f["meta/bigfloat_precision_bits_at_write"] = meta.bigfloat_precision_bits_at_write
+    return nothing
+end
+
+# The spectral arrays of one basis, under `<root>data/`.
+function _write_basis_arrays!(f, basis::SpectralBasis; root::AbstractString = "")
+    has_odd = basis.bn !== nothing && basis.Bk !== nothing
+    f["$(root)data/nk"] = length(basis.qs)
+    f["$(root)data/has_odd"] = has_odd
+    _write_spectral_entries!(f, "qs", basis.qs; root = root)
+    _write_spectral_entries!(f, "an", basis.an; root = root)
+    _write_spectral_entries!(f, "Ak", basis.Ak; root = root)
+
+    if has_odd
+        _write_spectral_entries!(f, "bn", basis.bn; root = root)
+        _write_spectral_entries!(f, "Bk", basis.Bk; root = root)
+    end
+    return nothing
+end
+
+# Inverse of `_write_basis_arrays!`: `(qs, an, bn, Ak, Bk)`, with `bn`/`Bk` `nothing`
+# when the basis has no odd modes.
+function _read_basis_arrays(f; root::AbstractString = "")
+    nk = Int(_require_spectral_key(f, "$(root)data/nk"))
+    has_odd = Bool(_require_spectral_key(f, "$(root)data/has_odd"))
+
+    qs = _read_spectral_entries(f, "qs", nk; root = root)
+    an = _read_spectral_entries(f, "an", nk; root = root)
+    Ak = _read_spectral_entries(f, "Ak", nk; root = root)
+    bn = has_odd ? _read_spectral_entries(f, "bn", nk; root = root) : nothing
+    Bk = has_odd ? _read_spectral_entries(f, "Bk", nk; root = root) : nothing
+    return qs, an, bn, Ak, Bk
+end
+
+# Rejects files written before the aspect-ratio convention or before the current
+# schema. Shared by the single-basis and the set readers.
+function _check_spectral_file_version(f, path::AbstractString)
+    convention = haskey(f, "meta/x_period_convention") ?
+                 String(f["meta/x_period_convention"]) : nothing
+    convention == _X_PERIOD_CONVENTION || throw(ArgumentError(
+        "spectral data in $path was written with an x period of L, before L " *
+        "became the aspect ratio (x period 2πL); recompute it with " *
+        "spectral_io = :write"))
+    schema = Int(_require_spectral_key(f, "meta/schema_version"))
+    schema ≥ _SPECTRAL_DATA_SCHEMA_VERSION || throw(ArgumentError(
+        "spectral data in $path has schema version $schema, written before the " *
+        "even-extension scaling fix (schema $(_SPECTRAL_DATA_SCHEMA_VERSION)); " *
+        "recompute it with spectral_io = :write"))
+    return nothing
+end
+
+# A file of bases written by `compute_bases` carries `meta/kind`; a single-basis
+# file does not (its layout predates the marker and is left unchanged).
+const _BASES_SET_KIND = "basis_set"
+
+_is_bases_set_file(f) = haskey(f, "meta/kind") && String(f["meta/kind"]) == _BASES_SET_KIND
+
+function _reject_bases_set_file(f, path::AbstractString)
+    _is_bases_set_file(f) && throw(ArgumentError(
+        "$path holds a set of bases written by compute_bases, not a single basis; " *
+        "read it with compute_bases(...; filename, spectral_io = :read)"))
     return nothing
 end
 
@@ -320,25 +396,9 @@ function _read_spectral_data(path::AbstractString)
         throw(ArgumentError("filename does not exist: $path"))
 
     return jldopen(path, "r") do f
-        convention = haskey(f, "meta/x_period_convention") ?
-                     String(f["meta/x_period_convention"]) : nothing
-        convention == _X_PERIOD_CONVENTION || throw(ArgumentError(
-            "spectral data in $path was written with an x period of L, before L " *
-            "became the aspect ratio (x period 2πL); recompute it with " *
-            "spectral_io = :write"))
-        schema = Int(_require_spectral_key(f, "meta/schema_version"))
-        schema ≥ _SPECTRAL_DATA_SCHEMA_VERSION || throw(ArgumentError(
-            "spectral data in $path has schema version $schema, written before the " *
-            "even-extension scaling fix (schema $(_SPECTRAL_DATA_SCHEMA_VERSION)); " *
-            "recompute it with spectral_io = :write"))
-        nk = Int(_require_spectral_key(f, "data/nk"))
-        has_odd = Bool(_require_spectral_key(f, "data/has_odd"))
-
-        qs = _read_spectral_entries(f, "qs", nk)
-        an = _read_spectral_entries(f, "an", nk)
-        Ak = _read_spectral_entries(f, "Ak", nk)
-        bn = has_odd ? _read_spectral_entries(f, "bn", nk) : nothing
-        Bk = has_odd ? _read_spectral_entries(f, "Bk", nk) : nothing
+        _reject_bases_set_file(f, path)
+        _check_spectral_file_version(f, path)
+        qs, an, bn, Ak, Bk = _read_basis_arrays(f)
 
         β0 = Float64(_require_spectral_key(f, "meta/beta0"))
         β = Vector{Float64}(_require_spectral_key(f, "meta/beta"))
@@ -346,5 +406,102 @@ function _read_spectral_data(path::AbstractString)
         even_extension = Bool(_require_spectral_key(f, "meta/even_extension"))
 
         SpectralBasis(qs, β0, β, an, bn, Ak, Bk, Pe, even_extension)
+    end
+end
+
+_bases_set_level_root(k::Integer, width::Integer) = "level/$(lpad(k, width, '0'))/"
+
+"""
+    _write_bases_set(path, bases, meta; nt, levels)
+
+Write the bases of `compute_bases`, one per amplitude level, to one local JLD2 file.
+
+`meta` is the call context from `_spectral_io_metadata`, with the base `Pe` of the
+call. The root `meta/` group holds it, with `meta/kind = "basis_set"`, `meta/nt`,
+`meta/levels` (the amplitude levels `0:2^-nt:1`) and `meta/nlevels`. Level `k` is
+stored under `level/<k>/` with its own `meta/Pe` (`Pe·levels[k]`) and the same `data/`
+datasets as a single-basis file. The write is atomic, as for a single basis. The
+layout is not stable (IC-003).
+"""
+function _write_bases_set(path::AbstractString, bases::AbstractVector{SpectralBasis},
+        meta; nt::Integer, levels::AbstractVector{<:Real})
+    length(bases) == length(levels) || throw(ArgumentError(
+        "got $(length(bases)) bases for $(length(levels)) amplitude levels"))
+    # β0 and β are stored once: every level has the same flow
+    all(b -> b.β0 == meta.beta0 && b.β == meta.beta, bases) || throw(ArgumentError(
+        "the bases of a set must share the flow coefficients β0 and β"))
+    width = _spectral_entry_key_width(length(bases))
+
+    _atomic_jld2_write(path) do f
+        f["meta/kind"] = _BASES_SET_KIND
+        _write_version_meta!(f)
+        _write_call_meta!(f, meta)
+        f["meta/nt"] = Int(nt)
+        f["meta/levels"] = Vector{Float64}(levels)
+        f["meta/nlevels"] = length(bases)
+        f["meta/level_key_width"] = width
+        for (k, basis) in enumerate(bases)
+            root = _bases_set_level_root(k, width)
+            f["$(root)meta/Pe"] = Float64(basis.Pe)
+            f["$(root)meta/even_extension"] = basis.even_extension
+            _write_basis_arrays!(f, basis; root = root)
+        end
+    end
+    return nothing
+end
+
+"""
+    _read_bases_set(path; nt, Pe, levels) -> Vector{SpectralBasis}
+
+Read the bases written by `_write_bases_set`, after checking that the file matches
+the call: it is a set file (not a single basis), its version is current, and its
+stored `nt`, base `Pe` and levels equal the requested ones. Each mismatch throws an
+`ArgumentError` naming the stored and the requested value.
+
+These are the only checks against the call. The flow, domain, `Ns` and solver
+settings stored in the file are not compared with it (BUG-009 / FR-010).
+"""
+function _read_bases_set(path::AbstractString; nt::Integer, Pe::Real,
+        levels::AbstractVector{<:Real})
+    isfile(path) ||
+        throw(ArgumentError("filename does not exist: $path"))
+
+    return jldopen(path, "r") do f
+        _is_bases_set_file(f) || throw(ArgumentError(
+            "$path holds a single spectral basis, not a set written by " *
+            "compute_bases; read it with spectral_basis(...; filename, " *
+            "spectral_io = :read)"))
+        _check_spectral_file_version(f, path)
+
+        stored_nt = Int(_require_spectral_key(f, "meta/nt"))
+        stored_nt == nt || throw(ArgumentError(
+            "the set of bases in $path was written with nt = $stored_nt; " *
+            "requested nt = $nt"))
+        stored_Pe = Float64(_require_spectral_key(f, "meta/Pe"))
+        stored_Pe == Float64(Pe) || throw(ArgumentError(
+            "the set of bases in $path was written with Pe = $stored_Pe; " *
+            "requested Pe = $(Float64(Pe))"))
+        stored_levels = Vector{Float64}(_require_spectral_key(f, "meta/levels"))
+        stored_levels == levels || throw(ArgumentError(
+            "the set of bases in $path has amplitude levels $stored_levels; " *
+            "requested levels $(collect(levels))"))
+
+        n = Int(_require_spectral_key(f, "meta/nlevels"))
+        n == length(stored_levels) || throw(ArgumentError(
+            "the set of bases in $path stores $n bases for " *
+            "$(length(stored_levels)) levels"))
+        width = Int(_require_spectral_key(f, "meta/level_key_width"))
+        β0 = Float64(_require_spectral_key(f, "meta/beta0"))
+        β = Vector{Float64}(_require_spectral_key(f, "meta/beta"))
+
+        bases = Vector{SpectralBasis}(undef, n)
+        for k in 1:n
+            root = _bases_set_level_root(k, width)
+            qs, an, bn, Ak, Bk = _read_basis_arrays(f; root = root)
+            Pe_k = Float64(_require_spectral_key(f, "$(root)meta/Pe"))
+            ext_k = Bool(_require_spectral_key(f, "$(root)meta/even_extension"))
+            bases[k] = SpectralBasis(qs, β0, β, an, bn, Ak, Bk, Pe_k, ext_k)
+        end
+        bases
     end
 end
