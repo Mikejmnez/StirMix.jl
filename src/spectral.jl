@@ -461,10 +461,16 @@ Collect eigenpairs for the alongstream wavenumber sweep.
 
 When `filename` is provided, `spectral_io` controls local spectral-data I/O:
 `:compute` ignores disk, `:read` returns data from `filename`, and `:write` or
-`:refresh` compute the basis and then write it to `filename`. Phase 1 read mode
-checks only that the expected datasets exist; it does not validate stored
-metadata against the current arguments.
+`:refresh` compute the basis and then write it to `filename`.
 
+`:read` builds no basis, but first checks that the file was written for this call
+(FR-010). It must match `Pe` (sign included), `Ns`, the domain (`L`, `M`, `Nx`, `Ny`),
+the flow's cosine coefficients (to round-off) and `precision_policy`, plus `qc0`, `qc`
+and the BigFloat precision when `precision_policy = :mixed`. If `compute_odd = true`,
+the file must hold odd modes. A mismatch throws one `ArgumentError` that lists every
+differing field. `parallel`, `show_progress` and `sweep_chunk_size` are not compared.
+To load a file whose parameters you do not know, read them with `open_metadata`
+first.
 """
 function spectral_basis(U::AbstractVector, Pe, domain::Domain, Ns;
         precision_policy = :float64, qc0::Real = 1000.0,
@@ -476,9 +482,17 @@ function spectral_basis(U::AbstractVector, Pe, domain::Domain, Ns;
         filename = nothing,
         spectral_io = :compute)
     spectral_path, spectral_mode = _normalize_spectral_io(filename, spectral_io)
-    spectral_mode === :read && return _read_spectral_data(spectral_path)
 
     _, β0, β, even_extension = flow_decomposition(U, domain)
+    meta = _spectral_io_metadata(domain, Pe, Ns, β0, β;
+        precision_policy = precision_policy,
+        qc0 = qc0,
+        qc = qc,
+        compute_odd = compute_odd,
+        even_extension = even_extension)
+    spectral_mode === :read &&
+        return _read_spectral_data(spectral_path; expected = meta)
+
     data = _collect_spectral_data(domain, abs(Pe), Ns, β;
         precision_policy = precision_policy, qc0 = qc0, qc = qc,
         parallel = parallel,
@@ -489,15 +503,7 @@ function spectral_basis(U::AbstractVector, Pe, domain::Domain, Ns;
 
     basis = SpectralBasis(
         data.qs, β0, β, data.an, data.bn, data.Ak, data.Bk, Pe, even_extension)
-    if spectral_mode in (:write, :refresh)
-        meta = _spectral_io_metadata(domain, Pe, Ns, β0, β;
-            precision_policy = precision_policy,
-            qc0 = qc0,
-            qc = qc,
-            compute_odd = compute_odd,
-            even_extension = even_extension)
-        _write_spectral_data(spectral_path, basis, meta)
-    end
+    spectral_mode in (:write, :refresh) && _write_spectral_data(spectral_path, basis, meta)
 
     return basis
 end
@@ -517,9 +523,11 @@ end
 Collect eigenpairs for a predefined flow over the alongstream wavenumber sweep.
 
 `filename` and `spectral_io` have the same behavior as the vector-flow method:
-`:compute` ignores disk, `:read` reconstructs a basis from local spectral data,
-and `:write`/`:refresh` write the computed basis after the existing adaptive
-eigensolve path completes.
+`:compute` ignores disk, `:read` reconstructs a basis from local spectral data
+after checking its metadata against the call, and `:write`/`:refresh` write the
+computed basis after the existing adaptive eigensolve path completes. A flow that
+needs the even periodic extension always needs odd modes, so `:read` then requires
+them in the file whatever `compute_odd` is.
 """
 function spectral_basis(
         flow::Symbol, Pe, domain::Domain, Ns::Union{Nothing, Integer} = nothing;
@@ -532,12 +540,19 @@ function spectral_basis(
         filename = nothing,
         spectral_io = :compute)
     spectral_path, spectral_mode = _normalize_spectral_io(filename, spectral_io)
-    spectral_mode === :read && return _read_spectral_data(spectral_path)
 
     _, β0, β, even_extension = flow_decomposition(flow, domain)
     if even_extension
         compute_odd = true
     end
+    meta = _spectral_io_metadata(domain, Pe, Ns, β0, β;
+        precision_policy = precision_policy,
+        qc0 = qc0,
+        qc = qc,
+        compute_odd = compute_odd,
+        even_extension = even_extension)
+    spectral_mode === :read &&
+        return _read_spectral_data(spectral_path; expected = meta)
 
     data = _collect_spectral_data(domain, abs(Pe), Ns, β;
         precision_policy = precision_policy, qc0 = qc0, qc = qc,
@@ -549,15 +564,7 @@ function spectral_basis(
 
     basis = SpectralBasis(
         data.qs, β0, β, data.an, data.bn, data.Ak, data.Bk, Pe, even_extension)
-    if spectral_mode in (:write, :refresh)
-        meta = _spectral_io_metadata(domain, Pe, Ns, β0, β;
-            precision_policy = precision_policy,
-            qc0 = qc0,
-            qc = qc,
-            compute_odd = compute_odd,
-            even_extension = even_extension)
-        _write_spectral_data(spectral_path, basis, meta)
-    end
+    spectral_mode in (:write, :refresh) && _write_spectral_data(spectral_path, basis, meta)
 
     return basis
 end
@@ -616,7 +623,9 @@ Spectral basis for a shear flow rotated by 90° on `rd`. `flow` is the
 
 Flows that need the even periodic extension are rejected with `ArgumentError`, also
 when the basis is read from disk (`spectral_io = :read`). Keyword arguments are those
-of the `Domain` methods.
+of the `Domain` methods. On `:read`, the file's metadata is checked against the
+solver-frame call, so an error names `Pe·L`, the grid of `rd.solver` and the
+coefficients of the rotated flow.
 """
 function spectral_basis(flow::Union{Symbol, AbstractVector}, Pe, rd::RotatedDomain, Ns;
         kwargs...)
@@ -664,13 +673,11 @@ visits. A negative amplitude uses the basis of its magnitude; its sign is kept i
 - `filename`, `spectral_io`: local file I/O for the whole set of bases, with the
   modes of `spectral_basis`. `:compute` ignores disk. `:write` and `:refresh`
   compute every basis and then write them all to the one file `filename`. `:read`
-  builds no basis: it loads the set from `filename` and checks that it was written
-  with the same `nt` and `Pe`. Because the bases do not depend on `ft`, a saved set
-  can be read for any `ft` at the same `nt`.
-
-  `:read` does not check that the flow, domain, `Ns` or solver keywords stored in
-  the file match the call. A set written for one flow or domain is returned for a
-  call naming another. The file layout is not stable.
+  builds no basis: it loads the set from `filename` after checking that it was
+  written for this call, with the same `nt` and `Pe` and the same fields that
+  `spectral_basis(:read)` compares (`Ns`, domain, flow coefficients, precision
+  settings, odd modes when needed). Because the bases do not depend on `ft`, a saved
+  set can be read for any `ft` at the same `nt`. The file layout is not stable.
 
 # Returns
 A `BasesIter`, a `NamedTuple` with fields:
@@ -706,7 +713,14 @@ function compute_bases(U::Union{Symbol, AbstractVector}, dom::Domain, Pe::Real,
     nft, _, ivals, vals_pos, ivals_pos = time_resample(ft; nt = nt)
 
     if spectral_mode === :read
-        bases = _read_bases_set(spectral_path; nt = nt, Pe = Pe, levels = vals_pos)
+        _, β0, β, even_extension = flow_decomposition(U, dom)
+        # as in spectral_basis: a named flow on the extension always has odd modes
+        needs_odd = compute_odd || (U isa Symbol && even_extension)
+        expected = _spectral_io_metadata(dom, Pe, Ns, β0, β;
+            precision_policy = precision_policy, qc0 = qc0, qc = qc,
+            compute_odd = needs_odd, even_extension = even_extension)
+        bases = _read_bases_set(spectral_path; nt = nt, Pe = Pe, levels = vals_pos,
+            expected = expected)
     else
         bases = SpectralBasis[spectral_basis(U, Pe * v, dom, Ns;
                                   precision_policy = precision_policy, qc0 = qc0,

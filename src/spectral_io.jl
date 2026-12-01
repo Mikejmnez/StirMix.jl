@@ -383,21 +383,111 @@ function _reject_bases_set_file(f, path::AbstractString)
 end
 
 """
-    _read_spectral_data(path) -> SpectralBasis
+    _check_spectral_metadata(f, path, expected; has_odd)
+
+Compare the call metadata stored under `meta/` with `expected`, the
+`_spectral_io_metadata` of the current call (FR-010, BUG-009). Every field that
+changes the basis is compared, and all mismatches are reported together in one
+`ArgumentError` that gives the stored and the requested value of each.
+
+- exact: `Pe` (sign included), `Ns` (`nothing` = adaptive), `precision_policy`,
+  `even_extension`, `domain_L`, `domain_M`, `domain_Nx`, `domain_Ny`, `K`;
+- to round-off: `beta0` and `beta` (`atol = 1e-12·max(1, norm(stored))`), which
+  the call recomputes from its flow;
+- only for `precision_policy = :mixed`: `qc0`, `qc` and the BigFloat precision,
+  which `:float64` does not use;
+- odd modes: a mismatch only when the call needs them (`expected.compute_odd`) and
+  the file has none (`has_odd = false`).
+
+Not compared: `parallel`, `show_progress` and `sweep_chunk_size`, which do not change
+the basis, and the StirMix and Julia versions.
+"""
+function _check_spectral_metadata(f, path::AbstractString, expected; has_odd::Bool)
+    bad = String[]
+    stored(key) = _require_spectral_key(f, "meta/$key")
+    function differ!(name, s, r)
+        if s isa AbstractVector && r isa AbstractVector
+            # arrays: say how they differ rather than printing them
+            push!(bad,
+                length(s) == length(r) ?
+                "$name differs (max |stored − requested| = " *
+                "$(maximum(abs.(s .- r))))" :
+                "$name stored length $(length(s)), requested length $(length(r))")
+        else
+            push!(bad, "$name stored $(repr(s)), requested $(repr(r))")
+        end
+    end
+
+    Pe = Float64(stored("Pe"))
+    Pe == Float64(expected.Pe) || differ!("Pe", Pe, Float64(expected.Pe))
+    Ns = _read_optional_meta(f, "Ns")
+    same_Ns = Ns === nothing ? expected.Ns === nothing :
+              expected.Ns !== nothing && Ns == expected.Ns
+    same_Ns || differ!("Ns", Ns, expected.Ns)
+
+    L = Float64(stored("domain_L"))
+    L == Float64(expected.domain_L) || differ!("domain_L", L, Float64(expected.domain_L))
+    for key in (:domain_M, :domain_Nx, :domain_Ny)
+        s = Int(stored(String(key)))
+        s == getfield(expected, key) || differ!(String(key), s, getfield(expected, key))
+    end
+    K = Vector{Float64}(stored("K"))
+    K == expected.K || differ!("K", K, expected.K)
+
+    β0 = Float64(stored("beta0"))
+    β = Vector{Float64}(stored("beta"))
+    atol = 1e-12 * max(1.0, abs(β0), norm(β))
+    isapprox(β0, expected.beta0; atol = atol, rtol = 0) ||
+        differ!("beta0", β0, expected.beta0)
+    (length(β) == length(expected.beta) &&
+     isapprox(β, expected.beta; atol = atol, rtol = 0)) ||
+        differ!("beta (flow coefficients)", β, expected.beta)
+    ext = Bool(stored("even_extension"))
+    ext == expected.even_extension ||
+        differ!("even_extension", ext, expected.even_extension)
+
+    policy = String(stored("precision_policy"))
+    policy == expected.precision_policy ||
+        differ!("precision_policy", Symbol(policy), Symbol(expected.precision_policy))
+    if policy == expected.precision_policy == "mixed"
+        qc0 = _read_optional_meta(f, "qc0")
+        isequal(qc0, expected.qc0) || differ!("qc0", qc0, expected.qc0)
+        qc = _read_optional_meta(f, "qc")
+        isequal(qc, expected.qc) || differ!("qc", qc, expected.qc)
+        bits = Int(stored("bigfloat_precision_bits_at_write"))
+        bits == expected.bigfloat_precision_bits_at_write ||
+            differ!("BigFloat precision (bits)", bits,
+                expected.bigfloat_precision_bits_at_write)
+    end
+
+    expected.compute_odd && !has_odd &&
+        push!(bad, "odd modes: the file has none, the call needs them")
+
+    isempty(bad) || throw(ArgumentError(
+        "spectral data in $path does not match the call: " * join(bad, "; ")))
+    return nothing
+end
+
+"""
+    _read_spectral_data(path; expected=nothing) -> SpectralBasis
 
 Read a local JLD2 spectral-data file and reconstruct a `SpectralBasis`.
 
-Phase 1 intentionally checks only that the required datasets are present. It
-does not compare stored metadata against the caller's current `Pe`, `domain`,
-`Ns`, precision settings, or flow coefficients.
+It checks the file kind, the x-period convention, the schema version and that the
+required datasets exist. With `expected` (the `_spectral_io_metadata` of the call, as
+`spectral_basis` passes it), it also compares the stored metadata with the call
+through `_check_spectral_metadata` and throws on a mismatch (FR-010). `nothing`
+skips that comparison; it is for internal use and tests only.
 """
-function _read_spectral_data(path::AbstractString)
+function _read_spectral_data(path::AbstractString; expected = nothing)
     isfile(path) ||
         throw(ArgumentError("filename does not exist: $path"))
 
     return jldopen(path, "r") do f
         _reject_bases_set_file(f, path)
         _check_spectral_file_version(f, path)
+        expected === nothing || _check_spectral_metadata(f, path, expected;
+            has_odd = Bool(_require_spectral_key(f, "data/has_odd")))
         qs, an, bn, Ak, Bk = _read_basis_arrays(f)
 
         β0 = Float64(_require_spectral_key(f, "meta/beta0"))
@@ -451,18 +541,20 @@ function _write_bases_set(path::AbstractString, bases::AbstractVector{SpectralBa
 end
 
 """
-    _read_bases_set(path; nt, Pe, levels) -> Vector{SpectralBasis}
+    _read_bases_set(path; nt, Pe, levels, expected=nothing) -> Vector{SpectralBasis}
 
 Read the bases written by `_write_bases_set`, after checking that the file matches
 the call: it is a set file (not a single basis), its version is current, and its
 stored `nt`, base `Pe` and levels equal the requested ones. Each mismatch throws an
 `ArgumentError` naming the stored and the requested value.
 
-These are the only checks against the call. The flow, domain, `Ns` and solver
-settings stored in the file are not compared with it (BUG-009 / FR-010).
+With `expected` (the `_spectral_io_metadata` of the call at the base `Pe`, as
+`compute_bases` passes it), the stored flow, domain, `Ns` and solver settings are
+also compared with the call through `_check_spectral_metadata` (FR-010, BUG-009).
+Odd modes count as present only if every level has them.
 """
 function _read_bases_set(path::AbstractString; nt::Integer, Pe::Real,
-        levels::AbstractVector{<:Real})
+        levels::AbstractVector{<:Real}, expected = nothing)
     isfile(path) ||
         throw(ArgumentError("filename does not exist: $path"))
 
@@ -491,6 +583,13 @@ function _read_bases_set(path::AbstractString; nt::Integer, Pe::Real,
             "the set of bases in $path stores $n bases for " *
             "$(length(stored_levels)) levels"))
         width = Int(_require_spectral_key(f, "meta/level_key_width"))
+        if expected !== nothing
+            has_odd = all(
+                k -> Bool(_require_spectral_key(f,
+                    "$(_bases_set_level_root(k, width))data/has_odd")),
+                1:n)
+            _check_spectral_metadata(f, path, expected; has_odd = has_odd)
+        end
         β0 = Float64(_require_spectral_key(f, "meta/beta0"))
         β = Vector{Float64}(_require_spectral_key(f, "meta/beta"))
 
