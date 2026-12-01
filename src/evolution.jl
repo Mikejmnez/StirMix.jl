@@ -9,6 +9,30 @@ _mode_column(γ::AbstractMatrix, k::Integer) = γ[:, k]
 @inline _lmul(::Nothing, x) = x
 @inline _lmul(a, x) = a * x
 
+_collect_tvals(tvals::Vector{Float64}) = tvals
+_collect_tvals(tvals::Real) = [Float64(tvals)]
+_collect_tvals(tvals) = collect(Float64, tvals)
+
+# solver output (t, y′, x′) -> physical (t, y, x): x ↔ y′ and y ↔ x′
+_rotated_to_phys(T::AbstractArray{<:Real, 3}) = permutedims(T, (1, 3, 2))
+_rotated_to_phys(out::Tuple) = (_rotated_to_phys(out[1]), Base.tail(out)...)
+
+const _ONLY_2D_KEYWORDS = (:modal, :compute_Φky, :shift)
+
+function _check_avg_keywords(kwargs)
+    bad = [k for k in keys(kwargs) if k in _ONLY_2D_KEYWORDS]
+    isempty(bad) || throw(ArgumentError(
+        "xs_average = true does not support the keyword(s) $(join(bad, ", ")); " *
+        "they apply to the 2-D solution only"))
+    return nothing
+end
+
+function _no_avg_path(form)
+    throw(ArgumentError(
+        "xs_average = true is not available for $form; the cross-stream average is " *
+        "computed only from a profile fy and coefficients Ccoeffs on a Domain"))
+end
+
 @inline function _irfft_self_conjugate_mode(k::Integer, nx::Integer)
     m = k - 1
     return m == 0 || (iseven(nx) && m == nx ÷ 2)
@@ -362,10 +386,6 @@ function _solve_explicit_time!(T, it, t, spectrum, field, xplan, work,
     return nothing
 end
 
-_collect_tvals(tvals::Vector{Float64}) = tvals
-_collect_tvals(tvals::Real) = [Float64(tvals)]
-_collect_tvals(tvals) = collect(Float64, tvals)
-
 # shared 2-D solve. γ and γ_o are the coefficients of the even and odd y-modes: a
 # vector (one profile for every x-mode, weighted by Ccoeffs) or a matrix (column k for
 # x-mode k). Returns (T, spectrum_star); spectrum_star is nothing unless compute_Φky.
@@ -526,10 +546,6 @@ function _require_rotatable_basis(basis::SpectralBasis)
         "even periodic extension"))
     return nothing
 end
-
-# solver output (t, y′, x′) -> physical (t, y, x): x ↔ y′ and y ↔ x′
-_rotated_to_phys(T::AbstractArray{<:Real, 3}) = permutedims(T, (1, 3, 2))
-_rotated_to_phys(out::Tuple) = (_rotated_to_phys(out[1]), Base.tail(out)...)
 
 function _shear_evolve_2d(rd::RotatedDomain, basis::SpectralBasis, T0::Matrix{Float64},
         tvals; Pe::Union{Nothing, Real} = nothing, shift::Real = 0.0, kwargs...)
@@ -803,28 +819,6 @@ function _shear_evolve_avg(dom::Domain, bases::BasesIter,
         end
     end
     return T
-end
-
-# ----------------------------------------------------------------------------------
-# Public solver: `evolve` (TASK-009). Thin methods that check `xs_average` and forward
-# to `_shear_evolve_2d` (the 2-D field) or `_shear_evolve_avg` (the cross-stream
-# average).
-# ----------------------------------------------------------------------------------
-
-const _ONLY_2D_KEYWORDS = (:modal, :compute_Φky, :shift)
-
-function _check_avg_keywords(kwargs)
-    bad = [k for k in keys(kwargs) if k in _ONLY_2D_KEYWORDS]
-    isempty(bad) || throw(ArgumentError(
-        "xs_average = true does not support the keyword(s) $(join(bad, ", ")); " *
-        "they apply to the 2-D solution only"))
-    return nothing
-end
-
-function _no_avg_path(form)
-    throw(ArgumentError(
-        "xs_average = true is not available for $form; the cross-stream average is " *
-        "computed only from a profile fy and coefficients Ccoeffs on a Domain"))
 end
 
 """
