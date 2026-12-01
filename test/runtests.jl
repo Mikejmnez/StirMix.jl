@@ -356,7 +356,7 @@ include("fixtures.jl")
         @test_throws ArgumentError StirMix._read_spectral_data(malformed_path)
     end
 
-    @testset "compute_bases: keywords, fields and file I/O (TASK-011)" begin
+    @testset "compute_bases: keywords, fields and file I/O " begin
         dom = fixture(:dom)
         tmp = mktempdir()
         set_path = joinpath(tmp, "bases.jld2")
@@ -440,6 +440,59 @@ include("fixtures.jl")
         compute_bases(:cos, dom, Pe_b, ft, 10; nt = 0, show_progress = false,
             filename = compute_path, spectral_io = :compute)
         @test !isfile(compute_path)
+    end
+
+    @testset "_read_bases_set: the levels depend on nt only, not on ft (TASK-011)" begin
+        # quasi-periodic amplitude in [-1, 1], sampled at irregular times
+        qp(t) = (sin.(t) .+ sin.(sqrt(2) .* t)) ./ 2
+        rng = MersenneTwister(11)
+        t_short = sort(rand(rng, 37)) .* 10
+        t_long = sort(rand(rng, 2000)) .* 20    # twice the span, ~50x the samples
+        fts = (
+            short = qp(t_short),
+            long = qp(t_long),
+            nonnegative = abs.(qp(t_long)),     # no sign change: the other branch
+            constant = fill(0.3, 5),
+            clamped = [2.5, -7.0],              # outside [-1, 1]
+            single = [1.0],
+            empty = Float64[]
+        )
+
+        # vals_pos is 0:2^-nt:1, bit for bit, whatever the length or values of ft
+        for nt in 0:8, ft in fts
+            _, _, _, vals_pos, _ = StirMix.time_resample(ft; nt = nt)
+            @test vals_pos == collect(0.0:(1 / 2^nt):1.0)
+        end
+
+        # a set written for one ft is read back for every other ft at the same nt
+        dom = fixture(:dom)
+        Pe_b = 2.0
+        nt = 1
+        path = joinpath(mktempdir(), "bases.jld2")
+        written = compute_bases(:cos, dom, Pe_b, fts.short, 10; nt = nt,
+            show_progress = false, filename = path, spectral_io = :write)
+        for ft in fts
+            _, _, _, vals_pos, _ = StirMix.time_resample(ft; nt = nt)
+            bases = StirMix._read_bases_set(path; nt = nt, Pe = Pe_b, levels = vals_pos)
+            @test length(bases) == 2^nt + 1
+            @test all(
+                k -> bases[k].qs == written.basis[k].qs &&
+                    bases[k].Pe == written.basis[k].Pe,
+                eachindex(bases))
+        end
+
+        # through compute_bases: the longer ft keeps its own time fields
+        long = compute_bases(:cos, dom, Pe_b, fts.long, 10; nt = nt,
+            filename = path, spectral_io = :read)
+        @test long.vals == written.vals
+        @test length(long.nft) == length(fts.long)
+        @test long.Pes == Pe_b .* long.nft
+
+        # what is rejected is a level grid that does not belong to nt
+        @test_throws ArgumentError StirMix._read_bases_set(path; nt = nt, Pe = Pe_b,
+            levels = [0.0, 1.0])
+        @test_throws ArgumentError StirMix._read_bases_set(path; nt = 2, Pe = Pe_b,
+            levels = collect(0.0:0.25:1.0))
     end
 
     @testset "averaged preparation reuses mixed spectral data" begin
