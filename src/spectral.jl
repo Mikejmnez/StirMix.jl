@@ -628,13 +628,105 @@ function spectral_basis(flow::Union{Symbol, AbstractVector}, Pe, rd::RotatedDoma
     return basis
 end
 
+"""
+    compute_bases(U, dom, Pe, ft, Ns;
+                  nt=1,
+                  precision_policy=:float64,
+                  qc0=1000.0,
+                  qc=nothing,
+                  compute_odd=false,
+                  parallel=true,
+                  show_progress=true,
+                  sweep_chunk_size=nothing,
+                  filename=nothing,
+                  spectral_io=:compute) -> BasesIter
+
+Spectral bases for a shear flow whose amplitude varies in time, `Pe·ft(t)`, as taken
+by `solve_explicit(dom, ::BasesIter, …)` and `evolve_explicit_avg(dom, ::BasesIter, …)`.
+
+The amplitude `ft` is rounded to the levels `0:Δ:1` (and their negatives), with
+`Δ = 2^-nt`, and one basis is built for each level `v` in `0:Δ:1` with
+`spectral_basis(U, Pe·v, dom, Ns; …)`: `2^nt + 1` bases, whichever levels `ft`
+visits. A negative amplitude uses the basis of its magnitude; its sign is kept in
+`Pes`.
+
+# Arguments
+- `U`: the shear flow, a predefined flow symbol or values sampled on `dom.y`.
+- `dom`: the `Domain`.
+- `Pe`: the Péclet number at amplitude 1.
+- `ft`: the amplitude at each output time, in `[-1, 1]`.
+- `Ns`: the number of cross-stream modes, as in `spectral_basis`.
+
+# Keywords
+- `nt`: the level spacing is `2^-nt`.
+- `precision_policy`, `qc0`, `qc`, `compute_odd`, `parallel`, `show_progress`,
+  `sweep_chunk_size`: passed to every `spectral_basis` call.
+- `filename`, `spectral_io`: local file I/O for the whole set of bases, with the
+  modes of `spectral_basis`. `:compute` ignores disk. `:write` and `:refresh`
+  compute every basis and then write them all to the one file `filename`. `:read`
+  builds no basis: it loads the set from `filename` and checks that it was written
+  with the same `nt` and `Pe`. Because the bases do not depend on `ft`, a saved set
+  can be read for any `ft` at the same `nt`.
+
+  `:read` does not check that the flow, domain, `Ns` or solver keywords stored in
+  the file match the call. A set written for one flow or domain is returned for a
+  call naming another. The file layout is not stable.
+
+# Returns
+A `BasesIter`, a `NamedTuple` with fields:
+- `basis`: the `SpectralBasis` of each level, in the order of `vals`.
+- `nft`: `ft` rounded to the levels.
+- `Pes`: `Pe .* nft`, the signed Péclet number at each time.
+- `vals`: the levels `0:Δ:1`.
+- `ivals`: for each time, the index in `vals` of the magnitude of `nft`.
+- `indT`: the runs `(first, last)` of consecutive times at the same signed level.
+
+# Example
+```julia
+dom = domain(1, 1, 16, 64)
+ft = sin.(2π .* range(0, 1, length = 50))
+bases = compute_bases(:cos, dom, 100.0, ft, 40; nt = 2,
+    filename = "cos-bases.jld2", spectral_io = :write)
+# later, for any ft at the same nt:
+bases = compute_bases(:cos, dom, 100.0, ft, 40; nt = 2,
+    filename = "cos-bases.jld2", spectral_io = :read)
+```
+"""
 function compute_bases(U::Union{Symbol, AbstractVector}, dom::Domain, Pe::Real,
-        ft::Vector{Float64}, Ns::Integer; nt::Integer = 1)::BasesIter
-    nft, _, ivals, vals_pos, ivals_pos = StirMix.time_resample(ft; nt = nt)
-    Pe_set = Pe * vals_pos
-    bases = [spectral_basis(U, Pe, dom, Ns) for Pe in Pe_set]
+        ft::Vector{Float64}, Ns::Integer; nt::Integer = 1,
+        precision_policy = :float64, qc0::Real = 1000.0,
+        qc::Union{Nothing, Real} = nothing,
+        compute_odd::Bool = false,
+        parallel::Bool = true,
+        show_progress::Bool = true,
+        sweep_chunk_size::Union{Nothing, Integer} = nothing,
+        filename = nothing,
+        spectral_io = :compute)::BasesIter
+    spectral_path, spectral_mode = _normalize_spectral_io(filename, spectral_io)
+    nft, _, ivals, vals_pos, ivals_pos = time_resample(ft; nt = nt)
+
+    if spectral_mode === :read
+        bases = _read_bases_set(spectral_path; nt = nt, Pe = Pe, levels = vals_pos)
+    else
+        bases = SpectralBasis[spectral_basis(U, Pe * v, dom, Ns;
+                                  precision_policy = precision_policy, qc0 = qc0,
+                                  qc = qc, compute_odd = compute_odd,
+                                  parallel = parallel, show_progress = show_progress,
+                                  sweep_chunk_size = sweep_chunk_size)
+                              for v in vals_pos]
+        if spectral_mode in (:write, :refresh)
+            meta = _spectral_io_metadata(dom, Pe, Ns, bases[1].β0, bases[1].β;
+                precision_policy = precision_policy,
+                qc0 = qc0,
+                qc = qc,
+                compute_odd = compute_odd,
+                even_extension = bases[1].even_extension)
+            _write_bases_set(spectral_path, bases, meta; nt = nt, levels = vals_pos)
+        end
+    end
+
     Pe_vals = Pe * nft # truly negative values
-    indT = StirMix.indt_intervals(ivals)
+    indT = indt_intervals(ivals)
 
     return (basis = bases, nft = nft, Pes = Pe_vals,
         vals = vals_pos, ivals = ivals_pos, indT = indT)

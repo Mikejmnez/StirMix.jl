@@ -356,6 +356,92 @@ include("fixtures.jl")
         @test_throws ArgumentError StirMix._read_spectral_data(malformed_path)
     end
 
+    @testset "compute_bases: keywords, fields and file I/O (TASK-011)" begin
+        dom = fixture(:dom)
+        tmp = mktempdir()
+        set_path = joinpath(tmp, "bases.jld2")
+        Pe_b = 2.0
+        nt = 1
+        ft = sin.(2π .* range(0, 1, length = 20))   # changes sign
+
+        written = compute_bases(:cos, dom, Pe_b, ft, 10; nt = nt,
+            compute_odd = true, show_progress = false,
+            filename = set_path, spectral_io = :write)
+        @test isfile(set_path)
+
+        # fields: one basis per level of 0:2^-nt:1, whichever levels ft visits
+        @test length(written.basis) == length(written.vals) == 2^nt + 1
+        @test written.vals == [0.0, 0.5, 1.0]
+        @test length(written.nft) == length(ft)
+        @test written.Pes == Pe_b .* written.nft
+        @test first(written.indT)[1] == 1
+        @test last(written.indT)[2] == length(ft)
+        @test all(written.indT[i][2] + 1 == written.indT[i + 1][1]
+        for i in 1:(length(written.indT) - 1))
+
+        # keywords are forwarded to spectral_basis
+        @test all(b -> b.bn !== nothing && b.Bk !== nothing, written.basis)
+        ref = spectral_basis(:cos, Pe_b * written.vals[3], dom, 10;
+            compute_odd = true, show_progress = false)
+        @test written.basis[3].qs == ref.qs
+        @test written.basis[3].β0 == ref.β0
+        @test written.basis[3].β == ref.β
+        @test written.basis[3].Pe == ref.Pe
+
+        # :read, for a different ft at the same nt, equals :compute for that ft
+        ft2 = cos.(3π .* range(0, 1, length = 15))
+        read2 = compute_bases(:cos, dom, Pe_b, ft2, 10; nt = nt,
+            show_progress = false, filename = set_path, spectral_io = :read)
+        computed2 = compute_bases(:cos, dom, Pe_b, ft2, 10; nt = nt,
+            compute_odd = true, show_progress = false)
+        for name in (:nft, :Pes, :vals, :ivals, :indT)
+            @test read2[name] == computed2[name]
+        end
+        for (r, w) in zip(read2.basis, written.basis)
+            @test r.qs == w.qs
+            @test r.an == w.an
+            @test r.Ak == w.Ak
+            @test r.bn == w.bn
+            @test r.Bk == w.Bk
+            @test r.β0 == w.β0
+            @test r.β == w.β
+            @test r.Pe == w.Pe
+            @test r.even_extension == w.even_extension
+        end
+
+        # :read rejects a different nt or Pe, naming the stored and requested values
+        err = try
+            compute_bases(:cos, dom, Pe_b, ft, 10; nt = 2,
+                filename = set_path, spectral_io = :read)
+        catch e
+            e
+        end
+        @test err isa ArgumentError
+        @test occursin("nt = 1", err.msg) && occursin("nt = 2", err.msg)
+        @test_throws ArgumentError compute_bases(:cos, dom, 3.0, ft, 10; nt = nt,
+            filename = set_path, spectral_io = :read)
+
+        # set and single-basis files are not interchangeable
+        single_path = joinpath(tmp, "single.jld2")
+        spectral_basis(:cos, Pe_b, dom, 10; show_progress = false,
+            filename = single_path, spectral_io = :write)
+        @test_throws ArgumentError compute_bases(:cos, dom, Pe_b, ft, 10; nt = nt,
+            filename = single_path, spectral_io = :read)
+        @test_throws ArgumentError spectral_basis(:cos, Pe_b, dom, 10;
+            filename = set_path, spectral_io = :read)
+        @test_throws ArgumentError StirMix.open_metadata(set_path)
+
+        # missing file, missing filename, and :compute leaves disk alone
+        @test_throws ArgumentError compute_bases(:cos, dom, Pe_b, ft, 10; nt = nt,
+            filename = joinpath(tmp, "missing.jld2"), spectral_io = :read)
+        @test_throws ArgumentError compute_bases(:cos, dom, Pe_b, ft, 10; nt = nt,
+            show_progress = false, spectral_io = :write)
+        compute_path = joinpath(tmp, "compute.jld2")
+        compute_bases(:cos, dom, Pe_b, ft, 10; nt = 0, show_progress = false,
+            filename = compute_path, spectral_io = :compute)
+        @test !isfile(compute_path)
+    end
+
     @testset "averaged preparation reuses mixed spectral data" begin
         ccoeffs = ones(ComplexF64, length(dom.K))
 
