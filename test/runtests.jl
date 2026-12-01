@@ -157,7 +157,12 @@ include("fixtures.jl")
         @test metadata_basis.an == written_even.an
         @test metadata_basis.Ak == written_even.Ak
 
-        read_even = spectral_basis(:cos, Pe_large, dom, 10;
+        # a different Pe is rejected on read (FR-010, BUG-009)
+        @test_throws ArgumentError spectral_basis(:cos, Pe_large, dom, 10;
+            show_progress = false,
+            filename = even_path,
+            spectral_io = :read)
+        read_even = spectral_basis(:cos, Pe, dom, 10;
             show_progress = false,
             filename = even_path,
             spectral_io = :read)
@@ -189,8 +194,9 @@ include("fixtures.jl")
         @test odd_meta.has_odd === true
         @test odd_meta.key_widths == (qs = 6, an = 6, Ak = 6, bn = 6, Bk = 6)
 
-        read_odd = spectral_basis(:cos, Pe_large, dom, 10;
+        read_odd = spectral_basis(:cos, Pe, dom, 10;
             show_progress = false,
+            compute_odd = true,
             filename = odd_path,
             spectral_io = "read")
         @test read_odd.qs == written_odd.qs
@@ -493,6 +499,101 @@ include("fixtures.jl")
             levels = [0.0, 1.0])
         @test_throws ArgumentError StirMix._read_bases_set(path; nt = 2, Pe = Pe_b,
             levels = collect(0.0:0.25:1.0))
+    end
+
+    @testset "saved basis metadata is checked on read (BUG-009)" begin
+        # true when f() throws an ArgumentError whose message names `field`
+        function rejects(f, field)
+            err = try
+                f()
+                nothing
+            catch e
+                e
+            end
+            return err isa ArgumentError && occursin(field, err.msg)
+        end
+
+        dom = fixture(:dom)
+        tmp = mktempdir()
+        sampled(d) = d.y ./ 2π .+ 0.3 .* cos.(2 .* d.y)
+        U = sampled(dom)
+        path = joinpath(tmp, "basis.jld2")
+        written = spectral_basis(U, 1.0, dom, 10; show_progress = false,
+            filename = path, spectral_io = :write)
+        read_basis(args...; kw...) = spectral_basis(args...; show_progress = false,
+            filename = path, spectral_io = :read, kw...)
+
+        # matching arguments return the stored basis
+        @test read_basis(U, 1.0, dom, 10).qs == written.qs
+
+        # one mismatch at a time, each named in the message
+        @test rejects(() -> read_basis(U, 2.0, dom, 10), "Pe stored")
+        @test rejects(() -> read_basis(U, -1.0, dom, 10), "Pe stored")
+        @test rejects(() -> read_basis(U, 1.0, dom, 12), "Ns stored")
+        dNx = domain(0.5, 1, 16, 50)
+        @test rejects(() -> read_basis(U, 1.0, dNx, 10), "domain_Nx")
+        dNy = domain(0.5, 1, 8, 64)
+        @test rejects(() -> read_basis(sampled(dNy), 1.0, dNy, 10), "domain_Ny")
+        dL = domain(1, 1, 8, 50)
+        @test rejects(() -> read_basis(U, 1.0, dL, 10), "domain_L")
+        @test rejects(() -> read_basis(:cos, 1.0, dom, 10), "beta")
+        @test rejects(() -> read_basis(U .+ 0.01 .* cos.(dom.y), 1.0, dom, 10), "beta")
+        @test rejects(
+            () -> read_basis(U, 1.0, dom, 10; precision_policy = :mixed,
+                qc0 = 5000, qc = 12000),
+            "precision_policy")
+        @test rejects(() -> read_basis(U, 1.0, dom, 10; compute_odd = true), "odd modes")
+
+        # accepted: round-off in the flow, and settings that do not change the basis
+        @test read_basis(U .+ 1e-15 .* cos.(dom.y), 1.0, dom, 10).qs == written.qs
+        @test read_basis(U, 1.0, dom, 10; qc0 = 5.0, qc = 7.0).qs == written.qs  # :float64
+        @test read_basis(U, 1.0, dom, 10; parallel = false, sweep_chunk_size = 2).qs ==
+              written.qs
+
+        # a file with odd modes serves a call that does not need them
+        odd_path = joinpath(tmp, "odd.jld2")
+        spectral_basis(:cos, 1.0, dom, 10; show_progress = false, compute_odd = true,
+            filename = odd_path, spectral_io = :write)
+        @test spectral_basis(:cos, 1.0, dom, 10; filename = odd_path,
+            spectral_io = :read).bn !== nothing
+
+        # under :mixed, qc0 and qc are compared too
+        mixed_path = joinpath(tmp, "mixed.jld2")
+        spectral_basis(:cos, 1.0, dom, 10; show_progress = false,
+            precision_policy = :mixed, qc0 = 5000, qc = 12000,
+            filename = mixed_path, spectral_io = :write)
+        @test spectral_basis(:cos, 1.0, dom, 10; precision_policy = :mixed,
+            qc0 = 5000, qc = 12000, filename = mixed_path,
+            spectral_io = :read) isa StirMix.SpectralBasis
+        @test rejects(
+            () -> spectral_basis(:cos, 1.0, dom, 10;
+                precision_policy = :mixed, qc0 = 4000, qc = 12000,
+                filename = mixed_path, spectral_io = :read),
+            "qc0")
+
+        # RotatedDomain: checked in the solver frame
+        rd = fixture(:square_rd)
+        rot_path = joinpath(tmp, "rot.jld2")
+        spectral_basis(:cos, 1.0, rd, 10; show_progress = false,
+            filename = rot_path, spectral_io = :write)
+        @test spectral_basis(:cos, 1.0, rd, 10; filename = rot_path,
+            spectral_io = :read) isa StirMix.SpectralBasis
+        @test rejects(
+            () -> spectral_basis(:cos, 2.0, rd, 10; filename = rot_path,
+                spectral_io = :read),
+            "Pe stored")
+
+        # set files from compute_bases get the same check
+        set_path = joinpath(tmp, "set.jld2")
+        ft = sin.(2π .* range(0, 1, length = 12))
+        compute_bases(:cos, dom, 1.0, ft, 10; nt = 0, show_progress = false,
+            filename = set_path, spectral_io = :write)
+        read_set(U_, d, Ns) = compute_bases(U_, d, 1.0, ft, Ns; nt = 0,
+            filename = set_path, spectral_io = :read)
+        @test length(read_set(:cos, dom, 10).basis) == 2
+        @test rejects(() -> read_set(:cos, dom, 12), "Ns stored")
+        @test rejects(() -> read_set(:cos, dL, 10), "domain_L")
+        @test rejects(() -> read_set(:linear, dom, 10), "beta")
     end
 
     @testset "averaged preparation reuses mixed spectral data" begin
