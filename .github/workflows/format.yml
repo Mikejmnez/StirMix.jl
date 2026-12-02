@@ -1,6 +1,4 @@
 name: Format
-# Runs the pre-commit hooks (JuliaFormatter 1.0.62, pinned in .formatter/) on every
-# file, so commits made without `pre-commit install` are still checked (TASK-001).
 on:
   push:
     branches:
