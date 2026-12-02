@@ -1962,4 +1962,57 @@ include("fixtures.jl")
         set0 = compute_basis(:linear, 5.0, dom, ft, 20; nt = 1, kw...)
         @test all(b -> b.bn === nothing && b.Bk === nothing, set0.basis)
     end
+
+    @testset "a set of bases solves each distinct q once" begin
+        dom = domain(1, 1, 64, 32)
+        nk = length(dom.K)
+        ft = sin.(2π .* range(0, 1, length = 40))
+        nt, Pe_s, Ns = 2, 50.0, 30
+        nkeys = length(unique(m for j in 0:(2^nt) for m in (0:(nk - 1)) .* j))
+        # relative difference, absolute near 0 (q = 0 has the eigenvalue 0)
+        rel(a, b) = Float64(abs(a - b) / max(abs(b), 1))
+        # eigenvector columns are defined up to sign
+        vrel(a, b) = Float64(min(maximum(abs.(a .- b)), maximum(abs.(a .+ b))) /
+                             maximum(abs.(b)))
+        cases = [
+            (:cos, (;), 1e-9),
+            (:linear, (; compute_odd = true), 1e-9),
+            (:cos, (; precision_policy = :mixed, qc0 = 20.0, qc = 1e9), 1e-14)
+        ]
+        for (flow, kw, tol) in cases
+            set = compute_basis(flow, Pe_s, dom, ft, Ns; nt = nt,
+                show_progress = false, kw...)
+
+            # one solve per distinct key: every level refers to the solved objects
+            ids = IdDict{Any, Nothing}()
+            for b in set.basis, A in b.Ak
+                ids[A] = nothing
+            end
+            @test length(ids) == nkeys < length(set.basis) * nk
+            # the Pe = 0 level is one q = 0 solve
+            @test all(A -> A === set.basis[1].Ak[1], set.basis[1].Ak)
+            @test all(iszero, set.basis[1].qs)
+
+            # every level matches its own basis: first two eigenpairs of each q, to
+            # 1e-14 in the BigFloat band and 1e-9 in the Float64 band
+            err = 0.0
+            for (b, v) in zip(set.basis, set.vals)
+                ref = StirMix.shear_basis(flow, Pe_s * v, dom, Ns;
+                    show_progress = false, kw...)
+                @test b.Pe == ref.Pe && b.β == ref.β && b.β0 == ref.β0
+                @test b.even_extension == ref.even_extension
+                @test typeof.(b.qs) == typeof.(ref.qs)
+                # biggest test: that the spectra matches to 1e-9 or 1e-14 (BigFloat)
+                for k in eachindex(dom.K), c in 1:2
+                    err = max(err, rel(b.an[k][c], ref.an[k][c]),
+                        vrel(b.Ak[k][:, c], ref.Ak[k][:, c]))
+                    if b.Bk !== nothing
+                        err = max(err, rel(b.bn[k][c], ref.bn[k][c]),
+                            vrel(b.Bk[k][:, c], ref.Bk[k][:, c]))
+                    end
+                end
+            end
+            @test err < tol
+        end
+    end
 end
