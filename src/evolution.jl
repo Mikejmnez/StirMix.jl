@@ -17,6 +17,42 @@ _collect_tvals(tvals) = collect(Float64, tvals)
 _rotated_to_phys(T::AbstractArray{<:Real, 3}) = permutedims(T, (1, 3, 2))
 _rotated_to_phys(out::Tuple) = (_rotated_to_phys(out[1]), Base.tail(out)...)
 
+"""
+    evolve(dom, basis, initial condition..., tvals; xs_average = false, kwargs...)
+
+Evolve a scalar field in a shear flow: the advection–diffusion initial-value problem,
+solved with the eigenpairs of `basis`. The basis comes from
+[`compute_basis`](@ref); the domain is the one it was built on.
+
+# Forms
+
+| Domain | Basis | Initial condition | `xs_average = false` | `xs_average = true` |
+|:--|:--|:--|:--|:--|
+| `Domain` | `SpectralBasis` | `fy`, `Ccoeffs` | `T[t, y, x]` | `T[t, x]` |
+| `Domain` | `SpectralBasis` | `T0[y, x]` | `T[t, y, x]` | not available |
+| `Domain` | `BasesIter` | `T0[y, x]` | `T[t, y, x]` | not available |
+| `Domain` | `BasesIter` | `fy`, `Ccoeffs` | not available | `T[t, x]` |
+| `RotatedDomain` | `SpectralBasis` | `T0[y, x]` | `T[t, y, x]` | not available |
+| `RotatedDomain` | `SpectralBasis` | `fx`, `Ccoeffs` | `T[t, y, x]` | not available |
+
+- The initial condition is either a full field `T0[y, x]` on the domain's grid, or a
+  separable one: a cross-stream profile (`fy` on `dom.y`, or `fx` on `rd.phys.x` for a
+  rotated flow) times an along-stream function given by its Fourier coefficients
+  `Ccoeffs`.
+- `tvals` are the output times [[WHY: time unit and scaling]], starting from the
+  initial condition at `t = 0`.
+- `xs_average = true` returns the cross-stream (y) average of the solution without
+  computing the 2-D field. "Not available" forms throw an `ArgumentError`.
+- A `BasesIter` (the `ft` form of `compute_basis`) gives a flow whose amplitude varies
+  in time. A `RotatedDomain` gives a flow along y; everything is then in the physical
+  frame.
+
+Each form has its own docstring below. In the REPL, `?evolve(dom, basis, T0, tvals)`
+with the arguments defined shows only the docstring of the method that call would
+use.
+"""
+function evolve end
+
 const _ONLY_2D_KEYWORDS = (:modal, :compute_Φky, :shift)
 
 function _check_avg_keywords(kwargs)
@@ -580,35 +616,50 @@ end
     renewing_flows(rd::RotatedDomain, basis, rdbasis, T0::Matrix{Float64}, tvals, nΔt = 1;
         shifts = nothing, rng = nothing, show_progress = true, kwargs...)
 
-Evolve `T0` in a renewing flow on the square box `rd` (`rd.L == 1`) that alternates a
-shear flow with its 90° rotation. The non-rotated flow (`basis`, from
-`compute_basis(flow, Pe, rd.phys, Ns)`) runs first for `nΔt` steps of `tvals`, then the
-rotated flow (`rdbasis`, from `compute_basis(flow, Pe, rd, Ns)`) for the next `nΔt`
-steps, and so on until `tvals` runs out; the last segment may be shorter. Each segment
-starts from the last field of the one before.
+Evolve `T0` in a renewing flow on a square box that alternates a shear flow with its
+90° rotation.
 
-`T0` is the field at `t = 0`, of size `(length(rd.phys.y), length(rd.phys.x))`, and
-`tvals` is a range with a positive step. As in the `BasesIter` method, the flow
-switches at `tvals[j·nΔt]`: with `tvals = δt:δt:…` every flow lasts `nΔt·δt`, while
-with `tvals = 0:δt:…` the first flow lasts one step less. Start `tvals` at `δt` for
-flows of equal length.
+The non-rotated flow (`basis`) runs first for `nΔt` steps of `tvals`, then the rotated
+flow (`rdbasis`) for the next `nΔt` steps, and so on until `tvals` runs out; the last
+segment may be shorter. Each segment starts from the last field of the one before.
+As in the `BasesIter` method of [`evolve`](@ref), the flow switches at
+`tvals[j·nΔt]`: with `tvals = δt:δt:…` every flow lasts `nΔt·δt`, while with
+`tvals = 0:δt:…` the first flow lasts one step less. Start `tvals` at `δt` for flows
+of equal length.
 
-Returns `T[t, y, x]` on `rd.phys`. Other keywords go unchanged to both `evolve`
-calls, so a `Pe` keyword overrides the Péclet number of both bases.
+# Arguments
+- `rd::RotatedDomain`: from [`rot_domain`](@ref), with `rd.L == 1` (a square box);
+  otherwise an `ArgumentError` is thrown.
+- `basis::SpectralBasis`: the non-rotated flow, from
+  `compute_basis(flow, Pe, rd.phys, Ns)`.
+- `rdbasis::SpectralBasis`: the rotated flow, from `compute_basis(flow, Pe, rd, Ns)`.
+- `T0::Matrix{Float64}`: the field at `t = 0`, `(length(rd.phys.y), length(rd.phys.x))`.
+- `tvals::AbstractRange`: the output times, with a positive step.
+- `nΔt::Integer = 1`: the number of steps of `tvals` per segment, at least 1.
 
-`shifts`, if given, has one entry per segment (`cld(length(tvals), nΔt)` entries):
-segment `j` runs its flow shifted by `shifts[j]` along that flow's shear direction (y
-for the non-rotated flow, x for the rotated one), as the `shift` keyword of
-`evolve`. Each entry is a real number in `[0, 2π]`, snapped to the nearest
-whole number of grid steps. The default, `nothing`, means no shift.
+# Keywords
+- `shifts = nothing`: shift each segment's flow along its shear direction (y for the
+  non-rotated flow, x for the rotated one), as the `shift` keyword of `evolve`.
+  - `nothing`: no shift.
+  - a vector with one entry per segment (`cld(length(tvals), nΔt)` entries): segment
+    `j` is shifted by `shifts[j]`. Each entry is a real number in `[0, 2π]`, snapped
+    to the nearest whole number of grid steps.
+  - `:rand`: a new shift for every segment, uniformly in `[0, 2π)`: segment `j` uses
+    the `j`-th value of `2π * rand(rng)`, or of `2π * rand()` (the global random
+    number generator) when `rng` is not given. After snapping, every whole number of
+    grid steps is equally likely.
+- `rng = nothing`: the random number generator of `shifts = :rand`. It may only be
+  passed together with `shifts = :rand`. The drawn shifts are not returned, but they
+  can be regenerated: with `rng = Xoshiro(seed)`,
+  `r = Xoshiro(seed); [2π * rand(r) for _ in 1:cld(length(tvals), nΔt)]` gives the
+  same values.
+- `show_progress::Bool = true`: show a progress bar over the segments.
+- Other keywords go unchanged to both `evolve` calls, so a `Pe` keyword overrides the
+  Péclet number of both bases. `compute_Φky = true` and `shift` throw an
+  `ArgumentError`.
 
-`shifts = :rand` draws a new shift for every segment, uniformly in `[0, 2π)`: segment
-`j` uses the `j`-th value of `2π * rand(rng)`, or of `2π * rand()` (the global random
-number generator) when `rng` is not given. After snapping, every whole number of grid
-steps is equally likely. The drawn shifts are not returned, but they can be
-regenerated: with `rng = Xoshiro(seed)`,
-`r = Xoshiro(seed); [2π * rand(r) for _ in 1:cld(length(tvals), nΔt)]` gives the same
-values. `rng` may only be passed together with `shifts = :rand`.
+# Returns
+The 2-D field `T[t, y, x]` on `rd.phys`.
 """
 function renewing_flows(rd::RotatedDomain, basis::SpectralBasis, rdbasis::SpectralBasis,
         T0::Matrix{Float64}, tvals::AbstractRange, nΔt::Integer = 1;
@@ -822,18 +873,55 @@ function _shear_evolve_avg(dom::Domain, bases::BasesIter,
 end
 
 """
-    evolve(dom::Domain, basis, fy::Vector, Ccoeffs, tvals; xs_average = false,
-        β0, Pe, show_progress = true, parallel = true, modal = false, compute_Φky = false)
+    evolve(dom::Domain, basis::SpectralBasis, fy::Vector, Ccoeffs, tvals;
+        xs_average = false, β0 = nothing, Pe = nothing, show_progress = true,
+        parallel = true, modal = false, compute_Φky = false)
 
-Evolve the initial condition `fy(y)·f(x)` in the shear flow of `basis`: `fy` is the
-cross-stream profile sampled on `dom.y`, and `Ccoeffs[k]` are the along-stream Fourier
-coefficients of `f(x)` at the wavenumbers `dom.K`.
+Evolve the separable initial condition `fy(y)·f(x)` in the shear flow of `basis`.
 
-With `xs_average = false`, returns the 2-D field `T[t, y, x]`; for a
-`Vector{ComplexF64}` `fy` it returns `(T, spectrum_star)`. With `xs_average = true`,
-returns the cross-stream average `T[t, x]` without computing the 2-D field; `modal`,
-`compute_Φky` and `shift` are then rejected with an `ArgumentError`. `β0` and `Pe`
-override the values stored in `basis`.
+# Arguments
+- `dom::Domain`: the domain `basis` was built on.
+- `basis::SpectralBasis`: from [`compute_basis`](@ref).
+- `fy::Vector`: the cross-stream profile sampled on `dom.y`. The 2-D path takes a
+  `Vector{Float64}` or a `Vector{ComplexF64}`; the averaged path takes any numeric
+  vector.
+- `Ccoeffs::Vector`: the along-stream Fourier coefficients of `f`, one per
+  wavenumber of `dom.K`: `f(x) = Σₖ real(Ccoeffs[k]·e^{i·2πK[k]·x})`.
+- `tvals`: the output times.
+
+# Keywords
+- `xs_average::Bool = false`: return the cross-stream average instead of the 2-D field.
+- `β0 = nothing`: replaces `basis.β0` in the mean-flow term `i·(β0/2)·2πK·Pe` of the
+  eigenvalues; `β0/2` is the mean of the flow.
+- `Pe = nothing`: replaces `basis.Pe` in the sign of the flow (a negative `Pe` uses the
+  conjugate spectrum) and in the mean-flow term. The eigenpairs stay those of the
+  basis, computed at `abs(basis.Pe)`, so `abs(Pe)` should equal `abs(basis.Pe)`.
+- `show_progress::Bool = true`: show a progress bar.
+- `parallel::Bool = true`: use several threads.
+- `modal::Bool = false` (2-D only): evolve only the first wavenumber whose `Ccoeffs`
+  entry is non-zero, on one thread.
+- `compute_Φky::Bool = false` (2-D only, `Vector{ComplexF64}` `fy` only): see Returns.
+
+`modal` and `compute_Φky` with `xs_average = true` throw an `ArgumentError`.
+
+# Returns
+- `xs_average = false`, `Vector{Float64}` `fy`: the 2-D field `T[t, y, x]`.
+- `xs_average = false`, `Vector{ComplexF64}` `fy`: the tuple `(T, spectrum_star)`,
+  whatever `compute_Φky` is. `spectrum_star` is `nothing` unless `compute_Φky = true`.
+  It then holds, in column `k`, the cross-stream profile of wavenumber `k` at the last
+  time of `tvals`, before `Ccoeffs` is applied, on the y grid of the basis (twice as
+  many rows under the even periodic extension).
+- `xs_average = true`: the cross-stream average `T[t, x]`, the y-mean of the 2-D field.
+
+# Examples
+```julia
+dom = domain(1, 1, 64, 64)
+basis = compute_basis(:cos, 100.0, dom, 40)
+fy = cos.(dom.y)
+C = zeros(ComplexF64, length(dom.K)); C[2] = 1      # f(x) = cos(2πK[2]·x)
+T = evolve(dom, basis, fy, C, 0:0.01:1)
+Tavg = evolve(dom, basis, fy, C, 0:0.01:1; xs_average = true)
+```
 """
 function evolve(dom::Domain, basis::SpectralBasis, fy::Vector{<:Number},
         Ccoeffs::Vector{<:Number}, tvals; xs_average::Bool = false, kwargs...)
@@ -843,20 +931,42 @@ function evolve(dom::Domain, basis::SpectralBasis, fy::Vector{<:Number},
 end
 
 """
-    evolve(dom::Domain, basis, T0::Matrix{Float64}, tvals; shift = 0.0,
-        β0, Pe, show_progress = true, parallel = true, compute_Φky = false)
+    evolve(dom::Domain, basis::SpectralBasis, T0::Matrix{Float64}, tvals;
+        shift = 0.0, β0 = nothing, Pe = nothing, show_progress = true, parallel = true,
+        compute_Φky = false)
 
-2-D solution `T[t, y, x]` from the initial condition `T0[y, x]`, in the shear flow of
-`basis`.
+Evolve the initial condition `T0[y, x]` in the shear flow of `basis`. 2-D only:
+`xs_average = true` throws an `ArgumentError`.
 
-`shift` moves the flow along its shear direction, `U(y) → U(y − s)`, without a new
-basis: `T0` is moved by `−s`, evolved in the unshifted flow and the result moved back
-by `+s`. `shift` must be a real number in `[0, 2π]`; the shift actually applied is the
-nearest whole number of grid steps, `s = m·Δy` with `m = round(shift/Δy)` and
-`Δy = 2π/length(dom.y)`, so it can differ from `shift` by up to `Δy/2`. A non-zero
-shift is not supported for a basis that uses the even periodic extension (the y
-direction then has walls). With `compute_Φky = true`, the returned `spectrum_star` is
-moved back in y as well.
+# Arguments
+- `dom::Domain`: the domain `basis` was built on.
+- `basis::SpectralBasis`: from [`compute_basis`](@ref).
+- `T0::Matrix{Float64}`: the initial field on the grid, `(length(dom.y), length(dom.x))`.
+- `tvals`: the output times.
+
+# Keywords
+- `shift::Real = 0.0`: move the flow along its shear direction, `U(y) → U(y − s)`,
+  without a new basis: `T0` is moved by `−s`, evolved in the unshifted flow and the
+  result moved back by `+s`. `shift` must be in `[0, 2π]`. The shift actually applied
+  is the nearest whole number of grid steps, `s = m·Δy` with `m = round(shift/Δy)` and
+  `Δy = 2π/length(dom.y)`, so it can differ from `shift` by up to `Δy/2`. A non-zero
+  shift is not supported for a basis that uses the even periodic extension (the y
+  direction then has walls).
+- `β0`, `Pe`, `show_progress`, `parallel`: as in the profile method.
+- `compute_Φky::Bool = false`: also return `spectrum_star`, as in the profile method,
+  with one column per wavenumber. With a `shift`, it is moved back in y as well.
+
+# Returns
+The 2-D field `T[t, y, x]`, or `(T, spectrum_star)` with `compute_Φky = true`.
+
+# Examples
+```julia
+dom = domain(1, 1, 64, 64)
+basis = compute_basis(:cos, 100.0, dom, 40; compute_odd = true)
+T0 = [exp(-((y - π)^2 + x^2)) for y in dom.y, x in dom.x]
+T = evolve(dom, basis, T0, 0:0.01:1)
+T = evolve(dom, basis, T0, 0:0.01:1; shift = π / 2)
+```
 """
 function evolve(dom::Domain, basis::SpectralBasis, T0::Matrix{Float64}, tvals;
         xs_average::Bool = false, kwargs...)
@@ -866,12 +976,30 @@ end
 
 """
     evolve(dom::Domain, bases::BasesIter, T0::Matrix{Float64}, tvals;
-        β0, show_progress = true)
+        β0 = nothing, show_progress = true)
 
-2-D solution `T[t, y, x]` from `T0[y, x]` in a shear flow whose amplitude varies in
-time, with `bases` from `compute_basis(flow, Pe, dom, ft, Ns)`. Each run of times at the
-same signed amplitude level is solved with that level's basis, starting from the last
-field of the run before. `xs_average = true` is not available for this form.
+Evolve `T0[y, x]` in a shear flow whose amplitude varies in time. 2-D only:
+`xs_average = true` throws an `ArgumentError`.
+
+Each run of consecutive times at the same signed amplitude level (`bases.indT`) is
+solved with that level's basis and signed Péclet number, starting from the last field
+of the run before. The first run starts from `T0` at `t = 0`.
+
+# Arguments
+- `dom::Domain`: the domain `bases` was built on.
+- `bases::BasesIter`: from the `ft` form of [`compute_basis`](@ref). Its `ft` has one
+  entry per entry of `tvals`.
+- `T0::Matrix{Float64}`: the initial field, `(length(dom.y), length(dom.x))`.
+- `tvals::AbstractRange`: the output times. A range is required (its `step` is used).
+  Between `tvals[i-1]` and `tvals[i]` the flow has the amplitude `ft[i]`; before
+  `tvals[1]`, from `t = 0`, it has `ft[1]`.
+
+# Keywords
+- `β0`: as in the `SpectralBasis` methods.
+- `show_progress::Bool = true`: show a progress bar.
+
+# Returns
+The 2-D field `T[t, y, x]`.
 """
 function evolve(dom::Domain, bases::BasesIter, T0::Matrix{Float64}, tvals;
         xs_average::Bool = false, kwargs...)
@@ -881,13 +1009,32 @@ end
 
 """
     evolve(dom::Domain, bases::BasesIter, fy::Vector{Float64}, Ccoeffs, tvals;
-        xs_average = true, β0, show_progress = true)
+        xs_average = true, β0 = nothing, show_progress = true)
 
-Cross-stream average `T[t, x]` of the solution from `fy(y)·f(x)` (as in the
-`SpectralBasis` method) in a shear flow whose amplitude varies in time, with `bases`
-from `compute_basis(flow, Pe, dom, ft, Ns)`. Only `xs_average = true` is available:
-there is no 2-D solution for this form, so `xs_average = false` (the default) throws
-an `ArgumentError`. For the 2-D field, pass the initial condition as a `T0` matrix.
+The cross-stream average of the solution from `fy(y)·f(x)` in a shear flow whose
+amplitude varies in time. Only `xs_average = true` is available: there is no 2-D
+path for this form, so the default `xs_average = false` throws an `ArgumentError`.
+For the 2-D field, pass the initial condition as a `T0` matrix.
+
+The runs of `bases.indT` are solved as in the `BasesIter` `T0` method. Each run
+restarts from the full cross-stream spectrum at the end of the run before, so the
+result matches the y-mean of the 2-D solution.
+
+# Arguments
+- `dom::Domain`: the domain `bases` was built on.
+- `bases::BasesIter`: from the `ft` form of [`compute_basis`](@ref).
+- `fy::Vector{Float64}`: the cross-stream profile sampled on `dom.y`.
+- `Ccoeffs::Vector`: the along-stream Fourier coefficients of `f`, as in the
+  `SpectralBasis` profile method.
+- `tvals::AbstractRange`: the output times, as in the `BasesIter` `T0` method.
+
+# Keywords
+- `xs_average::Bool`: must be `true`.
+- `β0`, `show_progress`: as in the `BasesIter` `T0` method. `modal`, `compute_Φky` and
+  `shift` throw an `ArgumentError`.
+
+# Returns
+The cross-stream average `T[t, x]`.
 """
 function evolve(dom::Domain, bases::BasesIter, fy::Vector{Float64},
         Ccoeffs::Vector{<:Number}, tvals; xs_average::Bool = false, kwargs...)
@@ -900,20 +1047,36 @@ function evolve(dom::Domain, bases::BasesIter, fy::Vector{Float64},
 end
 
 """
-    evolve(rd::RotatedDomain, basis, T0::Matrix{Float64}, tvals; Pe, shift = 0.0,
-        kwargs...)
+    evolve(rd::RotatedDomain, basis::SpectralBasis, T0::Matrix{Float64}, tvals;
+        Pe = nothing, shift = 0.0, kwargs...)
 
-2-D solution for a shear flow rotated by 90°, with `basis` from
-`compute_basis(flow, Pe, rd, Ns)`. Everything is in the physical frame of `rd`:
-`T0` is `(length(rd.phys.y), length(rd.phys.x))` (rows are y), `tvals` are physical
-times, an optional `Pe` keyword is the physical Péclet number, and the result is
-`T[t, y, x]` on `rd.phys`. Internally the solve runs on `rd.solver` with the initial
-condition transposed, `t′ = t/L²` and `Pe′ = Pe·L`. Other keywords are passed through.
+Evolve `T0[y, x]` in a shear flow rotated by 90° (flow along y, varying in x). 2-D
+only: `xs_average = true` throws an `ArgumentError`.
 
-`shift` moves the rotated flow along physical x, `V(x) ŷ → V(x − s) ŷ`. It must be a
-real number in `[0, 2π]` and is passed to the solver frame as `shift/L`, where it is
-snapped to the nearest whole number of grid steps (see the `Domain` method), so the
-shift actually applied can differ from `shift` by up to half a grid step.
+Everything is in the physical frame of `rd`. Internally the solve runs on `rd.solver`
+with the initial condition transposed, `t′ = t/L²` and `Pe′ = Pe·L`.
+
+# Arguments
+- `rd::RotatedDomain`: from [`rot_domain`](@ref).
+- `basis::SpectralBasis`: from `compute_basis(flow, Pe, rd, Ns)`. A basis that uses
+  the even periodic extension is rejected with an `ArgumentError`.
+- `T0::Matrix{Float64}`: the initial field, `(length(rd.phys.y), length(rd.phys.x))`
+  (rows are y); otherwise a `DimensionMismatch` is thrown.
+- `tvals`: the output times, in the physical frame.
+
+# Keywords
+- `Pe = nothing`: the physical Péclet number, converted to `Pe·L`.
+- `shift::Real = 0.0`: move the rotated flow along physical x,
+  `V(x) ŷ → V(x − s) ŷ`. It must be in `[0, 2π]`, is passed to the solver frame as
+  `shift/L` and snapped there to the nearest whole number of grid steps (see the
+  `Domain` `T0` method), so the shift actually applied can differ from `shift` by up
+  to half a grid step.
+- Other keywords (`β0`, `show_progress`, `parallel`, `compute_Φky`) are passed to the
+  `Domain` `T0` method.
+
+# Returns
+The 2-D field `T[t, y, x]` on `rd.phys`, or `(T, spectrum_star)` with
+`compute_Φky = true`; `spectrum_star` stays in the solver layout `(y′, k′)`.
 """
 function evolve(rd::RotatedDomain, basis::SpectralBasis, T0::Matrix{Float64}, tvals;
         xs_average::Bool = false, kwargs...)
@@ -922,14 +1085,31 @@ function evolve(rd::RotatedDomain, basis::SpectralBasis, T0::Matrix{Float64}, tv
 end
 
 """
-    evolve(rd::RotatedDomain, basis, fx, Ccoeffs, tvals; Pe, kwargs...)
+    evolve(rd::RotatedDomain, basis::SpectralBasis, fx::Vector, Ccoeffs, tvals;
+        Pe = nothing, kwargs...)
 
-As the `T0` method, with the initial condition `fx(x)·f(y)`: `fx` is the cross-stream
-profile sampled on `rd.phys.x`, and `Ccoeffs[k]` are the along-stream Fourier
-coefficients of `f(y) = Σ real(Ccoeffs[k]·e^{i(k−1)y})` on `rd.phys.y`. In the solver
-frame they become `(−1)^(k−1)·Ccoeffs[k]`, since `y = L·x′ + π`. Returns what the
-`Domain` method with the same argument types returns, with `T` in the physical layout
-`T[t, y, x]`; a returned `spectrum_star` stays in the solver layout `(y′, k′)`.
+Evolve the separable initial condition `fx(x)·f(y)` in a shear flow rotated by 90°.
+2-D only: `xs_average = true` throws an `ArgumentError`. As the `RotatedDomain` `T0`
+method otherwise.
+
+# Arguments
+- `rd::RotatedDomain`, `basis::SpectralBasis`: as in the `RotatedDomain` `T0` method.
+- `fx::Vector`: the cross-stream profile sampled on `rd.phys.x`, a `Vector{Float64}`
+  or a `Vector{ComplexF64}`.
+- `Ccoeffs::Vector`: the along-stream Fourier coefficients of
+  `f(y) = Σₖ real(Ccoeffs[k]·e^{i(k−1)y})` on `rd.phys.y`, with
+  `length(rd.solver.K)` entries. In the solver frame they become
+  `(−1)^(k−1)·Ccoeffs[k]`, since `y = L·x′ + π`.
+- `tvals`: the output times, in the physical frame.
+
+# Keywords
+- `Pe = nothing`: the physical Péclet number, converted to `Pe·L`.
+- Other keywords are passed to the `Domain` profile method.
+
+# Returns
+What the `Domain` profile method with the same `fx` type returns, with `T` in the
+physical layout `T[t, y, x]`. A returned `spectrum_star` stays in the solver layout
+`(y′, k′)`.
 """
 function evolve(rd::RotatedDomain, basis::SpectralBasis,
         fx::Union{Vector{Float64}, Vector{ComplexF64}}, Ccoeffs::Vector{<:Number}, tvals;

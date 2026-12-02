@@ -1,25 +1,38 @@
 
 """
-    domain(L, M, Nx, Ny)
+    domain(L, M, Nx, Ny) -> Domain
 
-Takes physical parameters and returns flow parameters used
-for the computation of the eigenfuncions.
+The doubly periodic grid of a shear flow along x that varies in y.
 
 `L` is the **aspect ratio** of the domain: its dimensional length in x divided by its
-dimensional length in y. `L = 1` is a square box. In the code's length
-unit the y period is 2π, so the x period is `Lx = 2πL / M`. The along-stream
-wavenumbers are `2π·K = n·M / L`, `n = 0, …, Nx ÷ 2`.
-
-Grids:
-- `x`: `Nx` **cell-centred** points on the periodic interval `[-Lx/2, Lx/2]`,
-  `x_i = -Lx/2 + (i - 1/2)Δx` with `Δx = Lx / Nx`, `Lx = 2πL / M`.
-- `y`: `Ny` **cell-centred** points in the physical cross-stream coordinate on
-  `[0, 2πM]`, `y_j = (j - 1/2)Δy` with `Δy = 2πM / Ny`. Neither wall (`0`, `2πM`) is
-  a grid point. Only `M = 1` is supported.
+dimensional length in y. `L = 1` is a square box. In the code's length unit the y
+period is 2π, so the x period is `Lx = 2πL / M`. The along-stream wavenumbers are
+`2π·K = n·M / L`, `n = 0, …, Nx ÷ 2`.
 
 Internally the spectral code works in the Hill-equation variable `ỹ = y / 2 ∈ [0, π]`
-(eigenfunctions `cos(2rỹ)`, `sin(2(r+1)ỹ)`), obtained with [`_ytilde`](@ref). The
-grid points are the same in both coordinates; only the label differs.
+(eigenfunctions `cos(2rỹ)`, `sin(2(r+1)ỹ)`). The grid points are the same in both
+coordinates; only the label differs.
+
+# Arguments
+- `L::Real`: the aspect ratio.
+- `M::Integer`: the cross-stream factor in the periods above. Only `M = 1` is
+  supported; other values are not rejected.
+- `Nx::Integer`, `Ny::Integer`: the number of grid points in x and y.
+
+# Returns
+A [`Domain`](@ref) with the grids:
+- `x`: `Nx` **cell-centred** points on the periodic interval `[-Lx/2, Lx/2]`,
+  `x_i = -Lx/2 + (i - 1/2)Δx` with `Δx = Lx / Nx`.
+- `y`: `Ny` **cell-centred** points in the physical cross-stream coordinate on
+  `[0, 2πM]`, `y_j = (j - 1/2)Δy` with `Δy = 2πM / Ny`. Neither wall (`0`, `2πM`) is
+  a grid point.
+- `K`: the `Nx ÷ 2 + 1` along-stream wavenumbers.
+
+# Examples
+```julia
+dom = domain(1, 1, 64, 64)      # square box, 64 × 64 points
+dom = domain(0.5, 1, 32, 64)    # x half as long as y
+```
 """
 function domain(L::Real, M::Integer, Nx::Integer, Ny::Integer)
     # L is the aspect ratio; with the y period 2π, the x period is 2πL
@@ -40,8 +53,19 @@ end
 
 Domain for a shear flow rotated by 90°: the flow is along y (+y for Pe > 0) and varies
 in x, on the doubly periodic box `x ∈ [−πL, πL]`, `y ∈ [0, 2π]` of aspect ratio `L`.
-`L` must be a positive integer, so that the rotated flow keeps its physical
-wavelength and stays periodic and even in x.
+
+# Arguments
+- `L::Real`: the aspect ratio. It must be a positive integer, so that the rotated flow
+  keeps its physical wavelength and stays periodic and even in x; otherwise an
+  `ArgumentError` is thrown.
+- `Nx::Integer`, `Ny::Integer`: the number of grid points of the physical frame in x
+  and y.
+
+# Returns
+A [`RotatedDomain`](@ref) with `phys = domain(L, 1, Nx, Ny)`,
+`solver = domain(1/L, 1, Ny, Nx)` and `L`.
+
+# Frames
 
 The solver runs on the rotated and rescaled frame (primes), where the cross-stream
 direction is normalised to period 2π (lengths scale by `1/L`):
@@ -54,7 +78,8 @@ direction is normalised to period 2π (lengths scale by `1/L`):
   `T′(y′, x′)` with its two axes swapped.
 - `Pe′ = Pe·L` and `t′ = t/L²`.
 
-Fields: `phys = domain(L, 1, Nx, Ny)`, `solver = domain(1/L, 1, Ny, Nx)`, `L`.
+[`compute_basis`](@ref) and [`evolve`](@ref) take a `RotatedDomain` and do these
+conversions themselves: their inputs and outputs are in the physical frame.
 """
 function rot_domain(L::Real, Nx::Integer, Ny::Integer)
     (isinteger(L) && L > 0) ||

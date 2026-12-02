@@ -6,3 +6,8 @@ dev/*
 
 # Claude
 .claude/*
+
+# Documenter
+docs/build/
+docs/Manifest.toml
+docs/src/images/

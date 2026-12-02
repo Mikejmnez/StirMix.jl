@@ -31,3 +31,8 @@ In the case the instantaneous parallel flow or diffusivity fields are an even fu
 
 
 ![EvenPeriodicExtension](docs/images/even_periodic_extension.png)
+
+
+## Contributing
+
+See the Developers section of the documentation: how to set up the code for development and run the tests ([`docs/src/developers/code.md`](docs/src/developers/code.md)), and how to build and check the documentation locally ([`docs/src/developers/docs.md`](docs/src/developers/docs.md)). Start with [`docs/src/developers/index.md`](docs/src/developers/index.md).
