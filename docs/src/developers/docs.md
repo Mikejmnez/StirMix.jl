@@ -11,7 +11,6 @@ Other files:
 
 - `docs/make.jl`: the build script. Its `pages` list sets the sidebar.
 - `docs/src/api.md`: which docstrings appear on the API page, and in what order.
-- `docs/images/`: figures. The build copies them to `docs/src/images/`, so a page links them as `images/<name>.png`.
 - `docs/Project.toml`: the documentation environment. Its `[sources]` table takes StirMix from this repository and HillFunctions from GitHub.
 
 ## Set up the documentation environment
