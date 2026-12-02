@@ -16,7 +16,7 @@ Other files:
 
 ## Set up the documentation environment
 
-You need **Julia 1.11 or later** and a clone of the repository (see [Version control](git.md)). From the repository root, once per clone and again after `docs/Project.toml` changes:
+You need **Julia 1.11 or later** and a clone of the repository. From the repository root, once per clone and again after `docs/Project.toml` changes:
 
 ```
 julia --project=docs -e 'using Pkg; Pkg.instantiate()'

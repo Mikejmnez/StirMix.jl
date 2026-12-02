@@ -1,9 +1,3 @@
-# Build the StirMix documentation (TASK-008). Not deployed.
-#
-#   julia --project=docs -e 'using Pkg; Pkg.instantiate()'    # once; Julia 1.11 or later
-#   julia --project=docs docs/make.jl
-#
-# The output is in docs/build/.
 using Documenter
 using StirMix
 
@@ -23,7 +17,6 @@ makedocs(;
         "API" => "api.md",
         "Developers" => [
             "Guide for contributors" => "developers/index.md",
-            "Version control" => "developers/git.md",
             "Contributing to the code" => "developers/code.md",
             "Contributing to the documentation" => "developers/docs.md",
             "Reporting issues" => "developers/issues.md"

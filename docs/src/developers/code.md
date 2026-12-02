@@ -2,7 +2,7 @@
 
 ## Install for development
 
-You need Julia 1.10 or later (the CI tests Julia 1.10 and 1.11) and a clone of the repository (see [Version control](git.md)). From the repository root, install the dependencies:
+You need Julia 1.10 or later (the CI tests Julia 1.10 and 1.11) and a clone of the repository. From the repository root, install the dependencies:
 
 ```
 julia --project=. -e 'using Pkg; Pkg.instantiate()'
@@ -54,7 +54,7 @@ pre-commit install
 The hook then formats the Julia files of every commit. If it changes a file, the commit stops: add the reformatted file and commit again. To check every file by hand:
 
 ```
-pre-commit run --all-files
+pre-commit run -a
 ```
 
 The Format workflow runs the same check on every pull request.
