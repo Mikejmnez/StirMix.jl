@@ -525,9 +525,7 @@ Collect eigenpairs for a predefined flow over the alongstream wavenumber sweep.
 `filename` and `spectral_io` have the same behavior as the vector-flow method:
 `:compute` ignores disk, `:read` reconstructs a basis from local spectral data
 after checking its metadata against the call, and `:write`/`:refresh` write the
-computed basis after the existing adaptive eigensolve path completes. A flow that
-needs the even periodic extension always needs odd modes, so `:read` then requires
-them in the file whatever `compute_odd` is.
+computed basis after the existing adaptive eigensolve path completes.
 """
 function shear_basis(
         flow::Symbol, Pe, domain::Domain, Ns::Union{Nothing, Integer} = nothing;
@@ -542,9 +540,6 @@ function shear_basis(
     spectral_path, spectral_mode = _normalize_spectral_io(filename, spectral_io)
 
     _, β0, β, even_extension = flow_decomposition(flow, domain)
-    if even_extension
-        compute_odd = true
-    end
     meta = _spectral_io_metadata(domain, Pe, Ns, β0, β;
         precision_policy = precision_policy,
         qc0 = qc0,
@@ -715,11 +710,9 @@ function shear_iter_bases(U::Union{Symbol, AbstractVector}, dom::Domain, Pe::Rea
 
     if spectral_mode === :read
         _, β0, β, even_extension = flow_decomposition(U, dom)
-        # as in shear_basis: a named flow on the extension always has odd modes
-        needs_odd = compute_odd || (U isa Symbol && even_extension)
         expected = _spectral_io_metadata(dom, Pe, Ns, β0, β;
             precision_policy = precision_policy, qc0 = qc0, qc = qc,
-            compute_odd = needs_odd, even_extension = even_extension)
+            compute_odd = compute_odd, even_extension = even_extension)
         bases = _read_bases_set(spectral_path; nt = nt, Pe = Pe, levels = vals_pos,
             expected = expected)
     else
@@ -789,9 +782,10 @@ extension: the basis is then built on a cross-stream domain twice as long, and
 
 # Keywords
 - `nt::Integer = 1` (`ft` form only): the level spacing is `2^-nt`.
-- `compute_odd::Bool = false`: also compute the odd (sine) cross-stream modes. They are
-  needed when the initial condition has odd content in y. A predefined flow that needs
-  the even periodic extension always computes them.
+- `compute_odd::Bool = false`: also compute the odd (sine) cross-stream modes. Without
+  the even periodic extension, they are needed when the initial condition is not
+  symmetric about the channel centre, `y = π`. Under the extension they are never
+  needed: the initial condition is mirrored, so it has no odd content.
 - `precision_policy = :float64`: `:float64` solves every wavenumber in `ComplexF64`.
   `:mixed` solves wavenumbers with `|q| < qc0` in `ComplexF64`, those with
   `qc0 ≤ |q| < qc` in `BigFloat`, and those with `|q| ≥ qc` in `ComplexF64` again;
