@@ -1,10 +1,6 @@
 using Documenter
 using StirMix
 
-# The figures live in docs/images/ (the README links them there); Documenter only
-# serves files under docs/src/, so copy them in for the build.
-cp(joinpath(@__DIR__, "images"), joinpath(@__DIR__, "src", "images"); force = true)
-
 makedocs(;
     sitename = "StirMix.jl",
     modules = [StirMix],
