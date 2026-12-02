@@ -1,7 +1,4 @@
 name: Documentation
-# Builds the Documenter site (docs/make.jl) and fails if the build fails, including
-# when an exported name has no docstring (checkdocs = :exports). It does not deploy
-# (TASK-008).
 on:
   push:
     branches:
