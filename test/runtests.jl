@@ -118,11 +118,18 @@ include("fixtures.jl")
         odd_path = joinpath(tmp, "spectral-odd.jld2")
         compute_path = joinpath(tmp, "spectral-compute.jld2")
 
-        written_even = compute_basis(:cos, Pe, dom, 10;
+        saved_even = compute_basis(:cos, Pe, dom, 10;
             show_progress = false,
             filename = even_path,
             spectral_io = :write)
         @test isfile(even_path)
+        # :write returns a handle to the file, not the eigenpairs
+        @test saved_even isa StirMix.SavedBasis
+        @test saved_even.path == abspath(even_path)
+        @test saved_even.Pe == Float64(Pe) && saved_even.even_extension === false
+        written_even = load_basis(saved_even)
+        @test written_even isa StirMix.SpectralBasis
+        @test load_basis(written_even) === written_even
 
         even_meta = StirMix.open_metadata(even_path)
         @test even_meta.schema_version == StirMix._SPECTRAL_DATA_SCHEMA_VERSION
@@ -183,11 +190,11 @@ include("fixtures.jl")
         @test length(compute_only.qs) == length(dom.K)
         @test !isfile(compute_path)
 
-        written_odd = compute_basis(:cos, Pe, dom, 10;
+        written_odd = load_basis(compute_basis(:cos, Pe, dom, 10;
             show_progress = false,
             compute_odd = true,
             filename = odd_path,
-            spectral_io = :refresh)
+            spectral_io = :refresh))
         @test isfile(odd_path)
         odd_meta = StirMix.open_metadata(odd_path)
         @test odd_meta.compute_odd === true
@@ -470,8 +477,8 @@ include("fixtures.jl")
         sampled(d) = d.y ./ 2π .+ 0.3 .* cos.(2 .* d.y)
         U = sampled(dom)
         path = joinpath(tmp, "basis.jld2")
-        written = compute_basis(U, 1.0, dom, 10; show_progress = false,
-            filename = path, spectral_io = :write)
+        written = load_basis(compute_basis(U, 1.0, dom, 10; show_progress = false,
+            filename = path, spectral_io = :write))
         read_basis(args...; kw...) = compute_basis(args...; show_progress = false,
             filename = path, spectral_io = :read, kw...)
 
@@ -2003,8 +2010,8 @@ include("fixtures.jl")
             for C in (nothing, 1, 5)
                 p1 = joinpath(tmp, "single-$C.jld2")
                 @test same(
-                    compute_basis(:cos, Pe_s, dom, Ns; sweep_chunk_size = C,
-                        filename = p1, spectral_io = :write, kw...),
+                    load_basis(compute_basis(:cos, Pe_s, dom, Ns; sweep_chunk_size = C,
+                        filename = p1, spectral_io = :write, kw...)),
                     single_c)
                 @test same(
                     compute_basis(:cos, Pe_s, dom, Ns; filename = p1,
@@ -2084,6 +2091,78 @@ include("fixtures.jl")
                 () -> compute_basis(:cos, Pe_s, dom, ft, Ns; nt = nt, filename = ps,
                     spectral_io = :read, kw...),
                 "schema version 2", "recompute")
+        end
+    end
+
+    @testset ":write returns a handle; evolve loads from the file (NFR-001)" begin
+        rd = fixture(:square_rd)
+        dom = rd.phys
+        b, b_rot = fixture(:square_cos), fixture(:square_cos_rot)
+        kw = (; show_progress = false, compute_odd = true)   # as the fixtures
+        T0 = ones(length(dom.y)) * transpose(cos.(2 .* dom.x)) .+
+             cos.(dom.y) * transpose(ones(length(dom.x)))
+        tv = range(0.05; step = 0.05, length = 6)
+        quiet = (; show_progress = false)
+
+        mktempdir() do tmp
+            # single basis: a handle that holds no eigenpairs, evolved as the basis
+            p = joinpath(tmp, "single.jld2")
+            h = compute_basis(:cos, 10.0, dom, 40; filename = p, spectral_io = :write,
+                kw...)
+            @test h isa StirMix.SavedBasis
+            @test Base.summarysize(h) < 1_000
+            @test evolve(dom, h, T0, tv; quiet...) == evolve(dom, b, T0, tv; quiet...)
+
+            # rotated: the handle passes the even-extension check and evolves
+            pr = joinpath(tmp, "rot.jld2")
+            hr = compute_basis(:cos, 10.0, rd, 40; filename = pr, spectral_io = :write,
+                kw...)
+            @test hr isa StirMix.SavedBasis
+            @test evolve(rd, hr, T0, tv; quiet...) == evolve(rd, b_rot, T0, tv; quiet...)
+            T_ref = renewing_flows(rd, b, b_rot, T0, tv, 2; quiet...)
+            @test renewing_flows(rd, h, hr, T0, tv, 2; quiet...) == T_ref
+            @test renewing_flows(rd, b, hr, T0, tv, 2; quiet...) == T_ref
+            @test renewing_flows(rd, h, b_rot, T0, tv, 2; quiet...) == T_ref
+
+            # a set: levels load from the file when evolve indexes them
+            tvals = range(0, 0.3, length = 12)
+            ft = sin.(2π .* range(0, 1, length = length(tvals)))
+            ps = joinpath(tmp, "set.jld2")
+            hs = compute_basis(:cos, 10.0, dom, ft, 40; nt = 1, filename = ps,
+                spectral_io = :write, kw...)
+            cs = compute_basis(:cos, 10.0, dom, ft, 40; nt = 1, kw...)
+            @test hs isa StirMix.BasesIter
+            @test hs.basis isa StirMix._FileLevels
+            @test Base.summarysize(hs.basis) < 1_000
+            @test occursin("loaded on use", sprint(show, MIME"text/plain"(), hs.basis))
+            for name in (:nft, :Pes, :vals, :ivals, :indT)
+                @test hs[name] == cs[name]
+            end
+            @test evolve(dom, hs, T0, tvals; quiet...) ==
+                  evolve(dom, cs, T0, tvals; quiet...)
+            g = 1 .+ cos.(dom.y)
+            C = zeros(ComplexF64, length(dom.K))
+            C[2] = 0.5
+            @test evolve(dom, hs, g, C, tvals; xs_average = true, quiet...) ==
+                  evolve(dom, cs, g, C, tvals; xs_average = true, quiet...)
+
+            # load_basis brings the set into memory, shared q shared
+            ls = load_basis(hs)
+            @test ls.basis isa Vector{StirMix.SpectralBasis}
+            @test all(a.Ak == c.Ak && a.qs == c.qs for (a, c) in zip(ls.basis, cs.basis))
+            @test ls.basis[1].Ak[1] === ls.basis[2].Ak[1]   # key 0 in both levels
+            @test load_basis(cs) === cs
+
+            # an overwritten or removed file is refused by the old handle
+            h2 = compute_basis(:cos, 10.0, dom, 40; filename = p, spectral_io = :write,
+                kw...)
+            @test rejects(() -> evolve(dom, h, T0, tv; quiet...), "overwritten")
+            @test load_basis(h2) isa StirMix.SpectralBasis
+            rm(p)
+            rm(ps)
+            @test rejects(() -> load_basis(h2), "no longer exists")
+            @test rejects(() -> hs.basis[1], "no longer exists")
+            @test occursin("levels", sprint(show, hs.basis))   # printing does not load
         end
     end
 end

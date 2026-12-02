@@ -106,6 +106,44 @@ struct _PoolSink{F}
 end
 
 """
+    SavedBasis
+
+A spectral basis that lives in a file. `compute_basis(...; filename, spectral_io =
+:write)` (or `:refresh`) returns it in place of a [`SpectralBasis`](@ref), so that the
+eigenpairs are not held in memory. [`evolve`](@ref) and
+[`renewing_flows`](@ref) load the basis from the file when they are called;
+[`load_basis`](@ref) loads it into memory once.
+
+The file must stay at `path` and must not be overwritten: a run id written into the
+file is checked on every load, and a load from a missing or different file throws.
+
+# Fields
+- `path::String`: the absolute path of the file.
+- `run_id::String`: the id of the write that made the file.
+- `Pe::Float64`, `even_extension::Bool`: as in [`SpectralBasis`](@ref).
+"""
+struct SavedBasis
+    path::String
+    run_id::String
+    Pe::Float64
+    even_extension::Bool
+end
+
+"""
+    _FileLevels <: AbstractVector{SpectralBasis}
+
+The levels of a set of bases that lives in a file, the `basis` field of the
+[`BasesIter`](@ref) returned under `spectral_io = :write`. `levels[k]` loads
+level `k` from the file each time it is indexed, after checking the run id as
+[`SavedBasis`](@ref) does, and keeps nothing. Its methods are in `spectral_io.jl`.
+"""
+struct _FileLevels <: AbstractVector{SpectralBasis}
+    path::String
+    run_id::String
+    n::Int
+end
+
+"""
     BasesIter
 
 A set of [`SpectralBasis`](@ref) for a flow whose amplitude varies in time, one basis
@@ -113,7 +151,9 @@ per amplitude level. Build it with the `ft` form of [`compute_basis`](@ref); pas
 [`evolve`](@ref). It is a `NamedTuple`.
 
 # Fields
-- `basis::Vector{SpectralBasis}`: the basis of each level, in the order of `vals`.
+- `basis::AbstractVector{SpectralBasis}`: the basis of each level, in the order of
+  `vals`. A `Vector` in memory, or, under `spectral_io = :write`, a vector that loads
+  each level from the file when it is indexed (see [`load_basis`](@ref)).
 - `nft::Vector{Float64}`: the amplitude `ft` rounded to the levels, one entry per time.
 - `Pes::Vector{Float64}`: `Pe .* nft`, the signed Péclet number at each time.
 - `vals::Vector{Float64}`: the levels `0:Δ:1`, `Δ = 2^-nt`.
@@ -123,6 +163,6 @@ per amplitude level. Build it with the `ft` form of [`compute_basis`](@ref); pas
 """
 const BasesIter = NamedTuple{
     (:basis, :nft, :Pes, :vals, :ivals, :indT),
-    Tuple{Vector{SpectralBasis}, Vector{Float64}, Vector{Float64},
+    <:Tuple{AbstractVector{SpectralBasis}, Vector{Float64}, Vector{Float64},
         Vector{Float64}, Vector{Int}, Vector{Tuple{Int, Int}}}
 }

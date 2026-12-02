@@ -583,22 +583,22 @@ function _levels_qdata(domain::Domain, Pe::Real, J::Integer,
 end
 
 # `spectral_io = :write` / `:refresh` for one basis: solve chunk by chunk, writing each
-# chunk to `path` and releasing it. The q are those of `:compute`. The basis
-# is read back from the file until `:write` returns a handle to it.
+# chunk to `path` and releasing it. The q are those of `:compute`. Returns a
+# `SavedBasis` that refers to the file and holds no eigenpairs (NFR-001).
 function _stream_spectral_basis(path::AbstractString, meta, domain::Domain, Pe, Ns, β;
         precision_policy, qc0, qc, parallel::Bool, show_progress::Bool,
         compute_odd::Bool, sweep_chunk_size, even_extension::Bool)
     (; keys, qdata) = _single_basis_qdata(domain, abs(Pe);
         precision_policy = precision_policy, qc0 = qc0, qc = qc,
         even_extension = even_extension)
-    _write_pooled_file(path, meta; kind = _SINGLE_BASIS_KIND, keys = keys,
+    run_id = _write_pooled_file(path, meta; kind = _SINGLE_BASIS_KIND, keys = keys,
         maps = [keys], Pes = [Float64(Pe)]) do sink
         _solve_q_bands(sink, qdata, Ns, β, "Computing spectral basis";
             parallel = parallel, show_progress = show_progress,
             compute_odd = compute_odd,
             sweep_chunk_size = _write_chunk_size(sweep_chunk_size))
     end
-    return _read_spectral_data(path)
+    return SavedBasis(abspath(path), run_id, Float64(Pe), even_extension)
 end
 
 """
@@ -617,7 +617,8 @@ Collect eigenpairs for the alongstream wavenumber sweep.
 
 When `filename` is provided, `spectral_io` controls local spectral-data I/O:
 `:compute` ignores disk, `:read` returns data from `filename`, and `:write` or
-`:refresh` write the basis to `filename` while it is computed: each chunk of
+`:refresh` write the basis to `filename` while it is computed and return a
+[`SavedBasis`](@ref) that refers to the file: each chunk of
 `sweep_chunk_size` wavenumbers (default `4 × Threads.nthreads()` under these modes) is
 written as soon as it is solved and then released. The file appears at `filename`
 only once it is complete. Files written before schema 3 are rejected on read.
@@ -836,7 +837,8 @@ from `shear_basis`'s by about one Float64 ulp.
 - `filename`, `spectral_io`: local file I/O for the whole set of bases, with the
   modes of `shear_basis`. `:compute` ignores disk. `:write` and `:refresh`
   write the set to the one file `filename` while it is computed, chunk by chunk,
-  storing each distinct q once and releasing each chunk once written. `:read`
+  storing each distinct q once and releasing each chunk once written; the returned
+  `basis` field then loads each level from the file when it is indexed. `:read`
   builds no basis: it loads the set from `filename` after checking that it was
   written for this call, with the same `nt` and `Pe` and the same fields that
   `shear_basis(:read)` compares (`Ns`, domain, flow coefficients, precision
@@ -845,7 +847,9 @@ from `shear_basis`'s by about one Float64 ulp.
 
 # Returns
 A `BasesIter`, a `NamedTuple` with fields:
-- `basis`: the `SpectralBasis` of each level, in the order of `vals`.
+- `basis`: the `SpectralBasis` of each level, in the order of `vals`. Under `:write`
+  and `:refresh`, a vector that loads each level from `filename` when it is indexed
+  ([`load_basis`](@ref) loads them all).
 - `nft`: `ft` rounded to the levels.
 - `Pes`: `Pe .* nft`, the signed Péclet number at each time.
 - `vals`: the levels `0:Δ:1`.
@@ -895,15 +899,16 @@ function shear_iter_bases(U::Union{Symbol, AbstractVector}, dom::Domain, Pe::Rea
             [_level_index(v, J) for v in vals_pos];
             precision_policy = precision_policy, qc0 = qc0, qc = qc,
             even_extension = even_extension)
-        _write_pooled_file(spectral_path, meta; kind = _BASES_SET_KIND, keys = keys,
+        run_id = _write_pooled_file(spectral_path, meta; kind = _BASES_SET_KIND,
+            keys = keys,
             maps = maps, Pes = Pe .* vals_pos, nt = nt, levels = vals_pos) do sink
             _solve_q_bands(sink, qdata, Ns, β, "Computing spectral bases";
                 parallel = parallel, show_progress = show_progress,
                 compute_odd = compute_odd,
                 sweep_chunk_size = _write_chunk_size(sweep_chunk_size))
         end
-        # read back until `:write` returns a handle to the file
-        bases = _read_bases_set(spectral_path; nt = nt, Pe = Pe, levels = vals_pos)
+        # the levels stay in the file and are loaded when evolve uses them
+        bases = _FileLevels(abspath(spectral_path), run_id, length(vals_pos))
     else
         # one sweep over the distinct q of all levels, not one per level
         _, β0, β, even_extension = flow_decomposition(U, dom)
@@ -983,8 +988,10 @@ extension: the basis is then built on a cross-stream domain twice as long, and
 - `sweep_chunk_size = nothing`: solve the wavenumbers in chunks of this many (a
   positive integer); `nothing` solves them in one batch.
 - `filename = nothing`, `spectral_io = :compute`: save or load the result.
-  `:compute` ignores disk. `:write` and `:refresh` (which behave the same) compute the
-  result and write it to `filename`, replacing an existing file. `:read` builds
+  `:compute` ignores disk. `:write` and `:refresh` (which behave the same) write the
+  result to `filename` while it is computed, replacing an existing file once the new
+  one is complete, and keep only one chunk of eigenpairs in memory; they return a
+  handle to the file, not the eigenpairs (see Returns). `:read` builds
   nothing: it loads `filename` after checking that it was written for this call. The
   check compares `Pe` (sign included), `Ns`, the domain, the flow's cosine
   coefficients, the precision settings, odd modes when needed, and in the `ft` form
@@ -994,8 +1001,14 @@ extension: the basis is then built on a cross-stream domain twice as long, and
   file layout is not stable.
 
 # Returns
-- Without `ft`: a [`SpectralBasis`](@ref).
-- With `ft`: a [`BasesIter`](@ref).
+- Without `ft`: a [`SpectralBasis`](@ref); under `:write` / `:refresh`, a
+  [`SavedBasis`](@ref) that refers to `filename`.
+- With `ft`: a [`BasesIter`](@ref); under `:write` / `:refresh`, its `basis` field
+  loads each level from `filename` when it is used.
+
+`evolve` and `renewing_flows` accept either form and load from the file as they go,
+so the file must stay in place and must not be overwritten. [`load_basis`](@ref) loads
+a handle into memory once, which is faster when it is evolved many times.
 
 # Examples
 ```julia

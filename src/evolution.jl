@@ -1,3 +1,6 @@
+
+const _ONLY_2D_KEYWORDS = (:modal, :compute_Φky, :shift)
+
 # y coefficients of x-mode k: the same vector for every k, or column k of a matrix
 _mode_column(γ::AbstractVector, ::Integer) = γ
 _mode_column(γ::AbstractMatrix, k::Integer) = γ[:, k]
@@ -46,14 +49,15 @@ solved with the eigenpairs of `basis`. The basis comes from
 - A `BasesIter` (the `ft` form of `compute_basis`) gives a flow whose amplitude varies
   in time. A `RotatedDomain` gives a flow along y; everything is then in the physical
   frame.
+- A `SavedBasis` (what `compute_basis` returns under `spectral_io = :write`) is
+  accepted wherever a `SpectralBasis` is: it is loaded from its file on entry. The
+  levels of a `BasesIter` written that way are loaded one run at a time.
 
 Each form has its own docstring below. In the REPL, `?evolve(dom, basis, T0, tvals)`
 with the arguments defined shows only the docstring of the method that call would
 use.
 """
 function evolve end
-
-const _ONLY_2D_KEYWORDS = (:modal, :compute_Φky, :shift)
 
 function _check_avg_keywords(kwargs)
     bad = [k for k in keys(kwargs) if k in _ONLY_2D_KEYWORDS]
@@ -755,7 +759,7 @@ function _evolve_explicit_avg_time!(T, it, t, spec, work, dom, Ccoeffs, x0, nx)
     return nothing
 end
 
-# per-mode work of the averaged solve; it uses only the cosine (even) y-modes (ADR-005)
+# per-mode work of the averaged solve; it uses only the cosine (even) y-modes
 function _avg_work(dom::Domain, basis::SpectralBasis, fy, β0, Pe)
     γ, _ = y_modes(fy, dom; extend = basis.even_extension)
     return prepare_mode_data_avg(dom, basis.Ak, basis.an, γ,
@@ -849,19 +853,21 @@ function _shear_evolve_avg(dom::Domain, bases::BasesIter,
         for it in eachindex(indT)
             tau = range(start = τ[indT[it][1]], step = step(τ),
                 stop = τ[indT[it][2]]) .- t0
-            Tn = _shear_evolve_avg(dom, basis[ivals[indT[it][1]]], fy, C, tau;
+            # index once: a level written with spectral_io = :write loads on each index
+            b = basis[ivals[indT[it][1]]]
+            Tn = _shear_evolve_avg(dom, b, fy, C, tau;
                 show_progress = false, parallel = true, β0 = β0, Pe = PEs[indT[it][1]])
             T[indT[it][1]:indT[it][2], :] = Tn
             t0 = τ[indT[it][2]]
             # get 2d-spectrum - the x-coefficients are already applied in Tp, don't
             # apply them again
             Tp, fy = _shear_evolve_2d(
-                dom, basis[ivals[indT[it][1]]], Tp, [tau[1], tau[end]];
+                dom, b, Tp, [tau[1], tau[end]];
                 show_progress = false, parallel = true, β0 = β0,
                 Pe = PEs[indT[it][1]], compute_Φky = true)
             # For even-extension flows the spectrum lives on the doubled y-grid.
             # keep only the lower half.
-            if basis[ivals[indT[it][1]]].even_extension
+            if b.even_extension
                 fy = fy[1:length(dom.y), :]
             end
             Tp = Tp[end, :, :]
@@ -1116,4 +1122,21 @@ function evolve(rd::RotatedDomain, basis::SpectralBasis,
         xs_average::Bool = false, kwargs...)
     xs_average && _no_avg_path("a RotatedDomain")
     return _shear_evolve_2d(rd, basis, fx, Ccoeffs, tvals; kwargs...)
+end
+
+# A `SavedBasis` is loaded from its file on entry.
+function evolve(dom::Domain, basis::SavedBasis, args...; kwargs...)
+    evolve(dom, load_basis(basis), args...; kwargs...)
+end
+function evolve(rd::RotatedDomain, basis::SavedBasis, args...; kwargs...)
+    evolve(rd, load_basis(basis), args...; kwargs...)
+end
+function renewing_flows(rd::RotatedDomain, basis::SavedBasis,
+        rdbasis::Union{SpectralBasis, SavedBasis}, args...; kwargs...)
+    renewing_flows(rd, load_basis(basis), load_basis(rdbasis), args...; kwargs...)
+end
+function renewing_flows(
+        rd::RotatedDomain, basis::SpectralBasis, rdbasis::SavedBasis, args...;
+        kwargs...)
+    renewing_flows(rd, basis, load_basis(rdbasis), args...; kwargs...)
 end
