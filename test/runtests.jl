@@ -1947,4 +1947,20 @@ include("fixtures.jl")
         @test_throws ArgumentError evolve(rd, rb, T0r, tv; xs_average = true, kw...)
         @test_throws ArgumentError evolve(rd, rb, fx, Cr, tv; xs_average = true, kw...)
     end
+
+    @testset "named flows compute odd eig spectra only on request" begin
+        dom = domain(1, 1, 16, 64)
+        kw = (; show_progress = false)
+        b0 = compute_basis(:linear, 5.0, dom, 20; kw...)
+        b1 = compute_basis(:linear, 5.0, dom, 20; compute_odd = true, kw...)
+        @test b0.even_extension
+        @test b0.bn === nothing && b0.Bk === nothing
+        @test b1.bn !== nothing && b1.Bk !== nothing
+        @test b0.an == b1.an && b0.Ak == b1.Ak
+
+        ft = [0.0, 0.5, 1.0, -1.0]
+        set0 = compute_basis(:linear, 5.0, dom, ft, 20; nt = 1, kw...)
+        @test all(b -> b.bn === nothing && b.Bk === nothing, set0.basis)
+        end
+    end
 end
