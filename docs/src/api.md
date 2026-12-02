@@ -11,6 +11,7 @@ rot_domain
 
 ```@docs
 compute_basis
+load_basis
 ```
 
 ## Solvers
@@ -32,5 +33,6 @@ renewing_flows
 StirMix.Domain
 StirMix.RotatedDomain
 StirMix.SpectralBasis
+StirMix.SavedBasis
 StirMix.BasesIter
 ```

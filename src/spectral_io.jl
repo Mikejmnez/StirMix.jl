@@ -384,7 +384,8 @@ Write a spectral-data file while `solve!(sink)` produces its entries.
 
 Layout, the same for a single basis and a set of bases:
 - `meta/…`: the call context `meta` (`_spectral_io_metadata`), the version fields,
-  `meta/kind` (`"basis"` or `"basis_set"`), `meta/nlevels`, `meta/level_key_width`,
+  `meta/kind` (`"basis"` or `"basis_set"`), `meta/run_id` (a random id of this write,
+  which handles check), `meta/nlevels`, `meta/level_key_width`,
   and for a set `meta/nt` and `meta/levels`;
 - `pool/<key>/{q, an, Ak[, bn, Bk]}`: one eigenpair entry per distinct key, with
   `pool/keys`, `pool/key_width` and `pool/has_odd`;
@@ -394,6 +395,7 @@ Layout, the same for a single basis and a set of bases:
 `keys[i]` is the pool key of solve index `i`, and `solve!` must call
 `sink(idx, qs, an, Ak, bn, Bk)` (see `_solve_q_bands`) so that every index is written
 exactly once. Each entry is written when its chunk is done and not kept (NFR-001).
+Returns the run id.
 The write is atomic: everything goes to a temporary file that is moved to `path`
 only after the last entry, so an interrupted run leaves `path` as it was. The
 layout is not stable (IC-003).
@@ -414,9 +416,11 @@ function _write_pooled_file(solve!, path::AbstractString, meta;
     keys = Vector{Int}(keys)
     width = _spectral_entry_key_width(isempty(keys) ? 0 : maximum(keys))
     lw = _spectral_entry_key_width(length(maps))
+    run_id = bytes2hex(rand(RandomDevice(), UInt8, 16))
 
     _atomic_jld2_write(path) do f
         f["meta/kind"] = String(kind)
+        f["meta/run_id"] = run_id
         _write_version_meta!(f)
         _write_call_meta!(f, meta)
         if kind == _BASES_SET_KIND
@@ -440,7 +444,7 @@ function _write_pooled_file(solve!, path::AbstractString, meta;
         all(sink.written) || throw(ArgumentError(
             "$(count(!, sink.written)) of $(length(keys)) pool entries were not written"))
     end
-    return nothing
+    return run_id
 end
 
 # Level `k` of an open schema-3 file. `cache` maps a pool key to its loaded entry, so
@@ -500,9 +504,7 @@ function _read_spectral_data(path::AbstractString; expected = nothing)
         _require_file_kind(f, path, _SINGLE_BASIS_KIND)
         expected === nothing || _check_spectral_metadata(f, path, expected;
             has_odd = Bool(_require_spectral_key(f, "pool/has_odd")))
-        β0 = Float64(_require_spectral_key(f, "meta/beta0"))
-        β = Vector{Float64}(_require_spectral_key(f, "meta/beta"))
-        _read_pooled_level(f, 1, β0, β)
+        _read_pooled_level(f, 1, _read_flow(f)...)
     end
 end
 
@@ -547,10 +549,84 @@ function _read_bases_set(path::AbstractString; nt::Integer, Pe::Real,
             "$(length(stored_levels)) levels"))
         expected === nothing || _check_spectral_metadata(f, path, expected;
             has_odd = Bool(_require_spectral_key(f, "pool/has_odd")))
-        β0 = Float64(_require_spectral_key(f, "meta/beta0"))
-        β = Vector{Float64}(_require_spectral_key(f, "meta/beta"))
-
-        cache = Dict{Int, Any}()
-        SpectralBasis[_read_pooled_level(f, k, β0, β; cache = cache) for k in 1:n]
+        _read_all_levels(f, n)
     end
+end
+
+# `(β0, β)`, the flow coefficients shared by every level of a file.
+function _read_flow(f)
+    (Float64(_require_spectral_key(f, "meta/beta0")),
+        Vector{Float64}(_require_spectral_key(f, "meta/beta")))
+end
+
+# Every level of an open file, sharing the loaded entry of a shared q.
+function _read_all_levels(f, n::Integer)
+    β0, β = _read_flow(f)
+    cache = Dict{Int, Any}()
+    return SpectralBasis[_read_pooled_level(f, k, β0, β; cache = cache) for k in 1:n]
+end
+
+# Run `g(f)` on the file of a handle, after checking that it is still the file the
+# handle was written with (plan open question 4).
+function _open_handle_file(g, path::AbstractString, run_id::AbstractString)
+    isfile(path) || throw(ArgumentError(
+        "the spectral data file $path no longer exists; recompute it with " *
+        "spectral_io = :write"))
+    return jldopen(path, "r") do f
+        stored = haskey(f, "meta/run_id") ? String(f["meta/run_id"]) : nothing
+        stored == run_id || throw(ArgumentError(
+            "$path has been overwritten since this handle was returned (run id " *
+            "$(repr(stored)), handle $(repr(run_id))); use the value returned by " *
+            "the call that wrote it, or read it with spectral_io = :read"))
+        g(f)
+    end
+end
+
+Base.size(levels::_FileLevels) = (levels.n,)
+Base.IndexStyle(::Type{_FileLevels}) = IndexLinear()
+
+function Base.getindex(levels::_FileLevels, k::Int)
+    @boundscheck checkbounds(levels, k)
+    return _open_handle_file(levels.path, levels.run_id) do f
+        _read_pooled_level(f, k, _read_flow(f)...)
+    end
+end
+
+# Printing must not load the levels from the file.
+function Base.show(io::IO, levels::_FileLevels)
+    print(io, "<", levels.n, " levels in ", repr(levels.path), ">")
+end
+function Base.show(io::IO, ::MIME"text/plain", levels::_FileLevels)
+    print(io, levels.n, "-element vector of SpectralBasis, loaded on use from ",
+        levels.path)
+end
+
+"""
+    load_basis(basis) -> SpectralBasis
+    load_basis(bases::BasesIter) -> BasesIter
+
+Load into memory what `compute_basis(...; filename, spectral_io = :write)` returned.
+
+- A single basis (`SavedBasis`) gives the `SpectralBasis` read from its file.
+- A set of bases gives the same `BasesIter` with every level in memory, levels that
+  share a q sharing its eigenpairs.
+
+Either throws if the file was removed or overwritten since it was written. A value
+already in memory is returned as it is. Loading once is faster when a basis is evolved
+many times: `evolve` reloads a `SavedBasis`, and each level of a set, on every use.
+"""
+load_basis(basis::SpectralBasis) = basis
+
+load_basis(basis::SavedBasis) =
+    _open_handle_file(basis.path, basis.run_id) do f
+        _read_pooled_level(f, 1, _read_flow(f)...)
+    end
+
+function load_basis(bases::BasesIter)
+    levels = bases.basis
+    levels isa _FileLevels || return bases
+    loaded = _open_handle_file(levels.path, levels.run_id) do f
+        _read_all_levels(f, levels.n)
+    end
+    return merge(bases, (; basis = loaded))
 end

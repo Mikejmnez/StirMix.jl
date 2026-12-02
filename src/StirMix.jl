@@ -6,6 +6,7 @@ using FFTW
 using HillFunctions
 using JLD2
 using LinearAlgebra
+using Random: RandomDevice
 
 include("types.jl")
 include("domain.jl")
@@ -19,6 +20,7 @@ export domain,
        renewing_flows,
        rot_domain,
        compute_basis,
+       load_basis,
        evolve
 
 end
