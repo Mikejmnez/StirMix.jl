@@ -7,16 +7,6 @@ end
 
 ProgressTestTimes(values; delay = 0.12) = ProgressTestTimes(collect(values), delay)
 
-struct SparseTestEntries{T} <: AbstractVector{T}
-    len::Int
-    entries::Dict{Int, T}
-end
-
-Base.size(entries::SparseTestEntries) = (entries.len,)
-Base.IndexStyle(::Type{<:SparseTestEntries}) = IndexLinear()
-Base.getindex(entries::SparseTestEntries, i::Int) = entries.entries[i]
-Base.eachindex(entries::SparseTestEntries) = sort!(collect(keys(entries.entries)))
-
 Base.length(tvals::ProgressTestTimes) = length(tvals.values)
 
 function Base.iterate(tvals::ProgressTestTimes, state = 1)

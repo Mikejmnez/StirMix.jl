@@ -89,6 +89,23 @@ struct _ProgressAdvance{P}
 end
 
 """
+    _PoolSink
+
+The sink of `_solve_q_bands` under `spectral_io = :write`: it writes each solved
+entry to `pool/<key>/` of the open file `f` as soon as its chunk is done, and keeps
+nothing (NFR-001). `keys[i]` is the pool key of solve index `i`; `written[i]` records
+that it was written, so a missing or repeated entry is caught before the file is
+moved into place. Its call method is in `spectral_io.jl`.
+"""
+struct _PoolSink{F}
+    f::F
+    keys::Vector{Int}
+    width::Int
+    has_odd::Bool
+    written::BitVector
+end
+
+"""
     BasesIter
 
 A set of [`SpectralBasis`](@ref) for a flow whose amplitude varies in time, one basis
