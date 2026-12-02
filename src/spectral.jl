@@ -753,26 +753,81 @@ end
     compute_basis(flow, Pe, dom::Domain, ft::Vector{Float64}, Ns; nt = 1,
         kwargs...) -> BasesIter
 
-Spectral basis of a shear flow, the input of [`evolve`](@ref).
+The spectral basis of a shear flow: the eigenpairs of the cross-stream (Hill) problem
+for every along-stream wavenumber of the domain. It is the input of
+[`evolve`](@ref).
 
-- Without `ft`: the basis at Péclet number `Pe`, from `shear_basis`. `flow` is a
-  predefined flow symbol or values sampled on the domain's cross-stream grid. For a
-  symbol on a `Domain`, `Ns` may be omitted. On a `RotatedDomain`, the flow is rotated
-  by 90° and the basis is computed in the solver frame with `Pe·L`.
-- With `ft`: a set of bases for the time-varying amplitude `Pe·ft(t)`, one per
-  amplitude level `0:2^-nt:1`, from `shear_iter_bases`. It returns a `BasesIter`.
+- Without `ft`: the basis at Péclet number `Pe`.
+- On a `RotatedDomain`: the basis of `flow` rotated by 90° (flow along y, varying in
+  x). It is computed in the solver frame with `Pe·L` and stores `Pe·L`. A flow that
+  would need the even periodic extension is rejected with an `ArgumentError`.
+- With `ft`: one basis per amplitude level for the time-varying amplitude
+  `Pe·ft(t)`, returned as a [`BasesIter`](@ref). `ft` is rounded to the levels
+  `0:Δ:1` (and their negatives), `Δ = 2^-nt`, and one basis is built for each level
+  `v` in `0:Δ:1` at `Pe·v`: `2^nt + 1` bases, whichever levels `ft` visits. A negative
+  amplitude uses the basis of its magnitude; its sign is kept in `Pes`.
 
-Keywords are passed unchanged: `precision_policy`, `qc0`, `qc`, `compute_odd`,
-`parallel`, `show_progress`, `sweep_chunk_size`, and the file options `filename` and
-`spectral_io` (`:compute`, `:read`, `:write`, `:refresh`). See the docstrings of
-`StirMix.shear_basis` and `StirMix.shear_iter_bases` for their meaning.
+A flow that is not even about the channel centre is handled with the even periodic
+extension: the basis is then built on a cross-stream domain twice as long, and
+`even_extension` is `true` in the result.
 
-# Example
+# Arguments
+- `flow`: the shear flow `U(y)`, either a predefined flow (`:cos`, `:square`,
+  `:poiseuille`, `:gaussian`, `:triangular`, `:linear`) or a vector of values sampled
+  on the domain's cross-stream grid (`dom.y`, or `rd.phys.y` for the unrotated profile
+  on a `RotatedDomain`).
+- `Pe`: the Péclet number [[WHY: definition and scaling of Pe]]. Its sign sets the
+  direction of the flow; the eigenpairs are computed at `abs(Pe)`.
+- `dom::Domain` or `rd::RotatedDomain`: from [`domain`](@ref) or
+  [`rot_domain`](@ref).
+- `ft::Vector{Float64}`: the amplitude at each output time, in `[-1, 1]`. It needs one
+  entry per entry of the `tvals` later passed to `evolve`.
+- `Ns::Integer`: the largest truncation size of each eigensolve. The size is chosen
+  per wavenumber by `HillFunctions.adaptive_eigen` and clamped to `10 ≤ R ≤ Ns`.
+  It is required: the signature of the `Symbol` method allows omitting it, but the
+  eigensolve then throws a `MethodError`.
+
+# Keywords
+- `nt::Integer = 1` (`ft` form only): the level spacing is `2^-nt`.
+- `compute_odd::Bool = false`: also compute the odd (sine) cross-stream modes. They are
+  needed when the initial condition has odd content in y. A predefined flow that needs
+  the even periodic extension always computes them.
+- `precision_policy = :float64`: `:float64` solves every wavenumber in `ComplexF64`.
+  `:mixed` solves wavenumbers with `|q| < qc0` in `ComplexF64`, those with
+  `qc0 ≤ |q| < qc` in `BigFloat`, and those with `|q| ≥ qc` in `ComplexF64` again;
+  `q = 2i·(2πK)·Pe`, times 4 under the even periodic extension.
+- `qc0::Real = 1000.0`, `qc = nothing`: the thresholds of `:mixed`. `qc` must then be
+  given, with `qc0 < qc`. Not used by `:float64`.
+- `parallel::Bool = true`: solve the wavenumbers on several threads.
+- `show_progress::Bool = true`: show a progress bar.
+- `sweep_chunk_size = nothing`: solve the wavenumbers in chunks of this many (a
+  positive integer); `nothing` solves them in one batch.
+- `filename = nothing`, `spectral_io = :compute`: save or load the result.
+  `:compute` ignores disk. `:write` and `:refresh` (which behave the same) compute the
+  result and write it to `filename`, replacing an existing file. `:read` builds
+  nothing: it loads `filename` after checking that it was written for this call. The
+  check compares `Pe` (sign included), `Ns`, the domain, the flow's cosine
+  coefficients, the precision settings, odd modes when needed, and in the `ft` form
+  `nt`; a mismatch throws one `ArgumentError` that lists every differing field.
+  `parallel`, `show_progress` and `sweep_chunk_size` are not compared. A saved set of
+  bases does not depend on `ft`, so it can be read for any `ft` at the same `nt`. The
+  file layout is not stable.
+
+# Returns
+- Without `ft`: a [`SpectralBasis`](@ref).
+- With `ft`: a [`BasesIter`](@ref).
+
+# Examples
 ```julia
-dom = domain(1, 1, 16, 64)
+dom = domain(1, 1, 64, 64)
 basis = compute_basis(:cos, 100.0, dom, 40)
+basis = compute_basis(:cos, 100.0, dom, 40; filename = "cos.jld2", spectral_io = :write)
+
 ft = sin.(2π .* range(0, 1, length = 50))
 bases = compute_basis(:cos, 100.0, dom, ft, 40; nt = 2)
+
+rd = rot_domain(1, 64, 64)
+rbasis = compute_basis(:cos, 100.0, rd, 40)
 ```
 """
 function compute_basis(U::AbstractVector, Pe, dom::Domain, Ns::Union{Nothing, Integer};
