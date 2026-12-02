@@ -13,5 +13,3 @@ Both shear flow ``U(y)`` and ``\kappa`` must be even function. If say ``U`` is n
 ### Associated even periodic extension
 
 In the case the instantaneous parallel flow or diffusivity fields are an even functions at any given instant (``t=t_0``), the solution in this computational method computes the spectra of the even periodic extension ``U^*(\chi)`` / ``\kappa^*(\chi)``. In this case, the initial condition is modified by asl well, with shift in the cross-stream direction followed by the introduction of an image initial condition, equidistant to the half-distance in the cross-stream direction. Thus, the even-periodic extension solution produces the desired solution when only considering half of the domain.
-
-![Even periodic extension](images/even_periodic_extension.png)
