@@ -258,15 +258,14 @@ end
 """
     _q_values_from_keys(ms, K1, Pe, J; precision_policy, qc0, qc)
 
-The q values of a set of bases, one per distinct integer key (NFR-002). With levels
+The q values of a set of bases, one per distinct integer key. With levels
 `v = j/J` and `K[n] = (n − 1)·K1`, the q of level `j` at wavenumber `n` is
 `4π·K1·Pe·m/J` with `m = (n − 1)·j`, so equal keys give equal q exactly. `K1` is the
 first nonzero wavenumber, already scaled by the even-extension factor; `Pe ≥ 0`.
 
 Returns the same fields as [`_q_values`](@ref), with `idx*` indexing `ms`, each band
 ordered by decreasing `|q|` so the slowest solves start first. Computing q from the
-key moves it by at most ~1 Float64 ulp against `_q_values` (measured 2026-12-01, plan
-`streaming-write-q-dedup-plan.md`).
+key moves it by at most ~1 Float64 ulp against `_q_values`.
 """
 function _q_values_from_keys(ms::AbstractVector{<:Integer}, K1::Real, Pe::Real,
         J::Integer; precision_policy = :mixed,
@@ -397,38 +396,19 @@ function _normalize_sweep_chunk_size(sweep_chunk_size::Union{Nothing, Integer})
     return Int(sweep_chunk_size)
 end
 
-function _scatter_spectral_group!(qs, an, bn, Ak, Bk,
-        idx::AbstractVector, qvals::AbstractVector,
-        Ns, β;
-        sweep_chunk_size::Union{Nothing, Int} = nothing,
-        parallel::Bool = false,
-        kwargs...)
-    isempty(idx) && return nothing
-    length(idx) == length(qvals) ||
-        throw(ArgumentError("idx and qvals must have the same length"))
+# The chunk size used under `spectral_io = :write` / `:refresh` when the call gives
+# none: a chunk is what is held in memory before it is written .
+_write_chunk_size(sweep_chunk_size::Nothing) = 4 * Threads.nthreads()
+_write_chunk_size(sweep_chunk_size::Integer) = _normalize_sweep_chunk_size(sweep_chunk_size)
 
-    if sweep_chunk_size === nothing
-        _scatter_spectral_batch!(qs, an, bn, Ak, Bk,
-            idx, qvals, Ns, β;
-            parallel = parallel,
-            kwargs...)
-        return nothing
-    end
-
-    n = length(idx)
-    for first in 1:sweep_chunk_size:n
-        last = min(first + sweep_chunk_size - 1, n)
-
-        idx_chunk = @view idx[first:last]
-        q_chunk = @view qvals[first:last]
-
-        _scatter_spectral_batch!(qs, an, bn, Ak, Bk,
-            idx_chunk, q_chunk, Ns, β;
-            parallel = parallel,
-            kwargs...)
-    end
-
-    return nothing
+# The q of a single basis (`_q_values` over `domain.K`), with pool key `n − 1` for
+# wavenumber `n`. `Pe ≥ 0`.
+function _single_basis_qdata(domain::Domain, Pe::Real; precision_policy, qc0, qc,
+        even_extension::Bool)
+    fac = _y_extension_scale(even_extension)
+    qdata = _q_values(
+        fac .* domain.K, Pe; precision_policy = precision_policy, qc0 = qc0, qc = qc)
+    return (; keys = collect(0:(length(domain.K) - 1)), qdata)
 end
 
 function _collect_spectral_data(domain::Domain, Pe::Real, Ns, β;
@@ -443,8 +423,6 @@ function _collect_spectral_data(domain::Domain, Pe::Real, Ns, β;
         even_extension::Bool = false)
     sweep_chunk_size = _normalize_sweep_chunk_size(sweep_chunk_size)
 
-    fac = _y_extension_scale(even_extension)
-
     nk = length(domain.K)
     qs = Vector{Union{ComplexF64, Complex{BigFloat}}}(undef, nk)
 
@@ -454,8 +432,8 @@ function _collect_spectral_data(domain::Domain, Pe::Real, Ns, β;
     bn = compute_odd ? Vector{Any}(undef, nk) : nothing
     Bk = compute_odd ? Vector{Any}(undef, nk) : nothing
 
-    qdata = _q_values(
-        fac .* domain.K, Pe; precision_policy = precision_policy, qc0 = qc0, qc = qc)
+    (; qdata) = _single_basis_qdata(domain, Pe; precision_policy = precision_policy,
+        qc0 = qc0, qc = qc, even_extension = even_extension)
 
     _solve_q_bands!(qs, an, bn, Ak, Bk, qdata, Ns, β, "Computing spectral basis";
         Nmax = Nmax, parallel = parallel, show_progress = show_progress,
@@ -463,10 +441,22 @@ function _collect_spectral_data(domain::Domain, Pe::Real, Ns, β;
     return (; qs, an, bn, Ak, Bk)
 end
 
-# Solve the three precision bands of `qdata` (from `_q_values` or `_q_values_from_keys`)
-# into `qs`, `an`, `Ak` (and `bn`, `Bk` when `compute_odd`) at the indices it names,
-# under one progress bar of `desc`.
-function _solve_q_bands!(qs, an, bn, Ak, Bk, qdata, Ns, β, desc::AbstractString;
+"""
+    _solve_q_bands(sink, qdata, Ns, β, desc; kwargs...)
+
+Solve the three precision bands of `qdata` (from `_q_values` or
+`_q_values_from_keys`) chunk by chunk, under one progress bar of `desc`. A chunk is at
+most `sweep_chunk_size` q of one band (`nothing`: the whole band), solved in parallel
+into buffers of its own. After each chunk, on the calling task, it calls
+
+    sink(idx, qs, an, Ak, bn, Bk)
+
+with `idx` the indices of the chunk in `qdata` and the chunk's buffers (`bn`, `Bk`
+`nothing` without `compute_odd`), then drops the buffers. So at most one chunk of
+eigenpairs is held here, whatever `sink` keeps (NFR-001). `sink` runs on the calling
+task only, so it may write to a JLD2 file, which is not thread-safe.
+"""
+function _solve_q_bands(sink, qdata, Ns, β, desc::AbstractString;
         Nmax = nothing, parallel::Bool = true, show_progress::Bool = true,
         compute_odd::Bool = true,
         sweep_chunk_size::Union{Nothing, Int} = nothing)
@@ -477,12 +467,43 @@ function _solve_q_bands!(qs, an, bn, Ak, Bk, qdata, Ns, β, desc::AbstractString
         "Spectral basis computation aborted"; show = show_progress) do advance_progress
         for (idx, qvals) in ((qdata.idx64, qdata.qs64), (qdata.idxbig, qdata.qsbig),
             (qdata.idxHR, qdata.qsHR))
-            _scatter_spectral_group!(qs, an, bn, Ak, Bk, idx, qvals, Ns, β;
-                Nmax = Nmax,
-                parallel = parallel,
-                advance_progress = advance_progress,
-                compute_odd = compute_odd,
-                sweep_chunk_size = sweep_chunk_size)
+            n = length(idx)
+            n == length(qvals) ||
+                throw(ArgumentError("idx and qvals must have the same length"))
+            n == 0 && continue
+            C = sweep_chunk_size === nothing ? n : sweep_chunk_size
+            for first in 1:C:n
+                r = first:min(first + C - 1, n)
+                m = length(r)
+                cqs = similar(qvals, m)
+                can = Vector{Any}(undef, m)
+                cAk = Vector{Any}(undef, m)
+                cbn = compute_odd ? Vector{Any}(undef, m) : nothing
+                cBk = compute_odd ? Vector{Any}(undef, m) : nothing
+                _scatter_spectral_batch!(cqs, can, cbn, cAk, cBk,
+                    1:m, view(qvals, r), Ns, β;
+                    Nmax = Nmax,
+                    parallel = parallel,
+                    advance_progress = advance_progress,
+                    compute_odd = compute_odd)
+                sink(view(idx, r), cqs, can, cAk, cbn, cBk)
+            end
+        end
+    end
+    return nothing
+end
+
+# `_solve_q_bands` into the arrays `qs`, `an`, `Ak` (and `bn`, `Bk` when
+# `compute_odd`), at the indices `qdata` names: the in-memory sink of `:compute`.
+function _solve_q_bands!(qs, an, bn, Ak, Bk, qdata, Ns, β, desc::AbstractString;
+        kwargs...)
+    _solve_q_bands(qdata, Ns, β, desc; kwargs...) do idx, cqs, can, cAk, cbn, cBk
+        qs[idx] = cqs
+        an[idx] = can
+        Ak[idx] = cAk
+        if cbn !== nothing
+            bn[idx] = cbn
+            Bk[idx] = cBk
         end
     end
     return nothing
@@ -504,7 +525,7 @@ end
     _collect_spectral_levels(domain, Pe, J, js, Ns, β; kwargs...) -> Vector{NamedTuple}
 
 Eigenpairs of every level `v = j/J`, `j ∈ js`, of a set of bases, solving each
-distinct q once (NFR-002). The q of level `j` at wavenumber `n` has the integer key
+distinct q once. The q of level `j` at wavenumber `n` has the integer key
 `m = (n − 1)·j` (see [`_q_values_from_keys`](@ref)); every distinct key is solved in one
 sweep under one progress bar, and each level's entries refer to the solved objects,
 not copies, so levels that share a q share its eigenpairs.
@@ -524,12 +545,11 @@ function _collect_spectral_levels(domain::Domain, Pe::Real, J::Integer,
         sweep_chunk_size::Union{Nothing, Integer} = nothing,
         even_extension::Bool = false)
     sweep_chunk_size = _normalize_sweep_chunk_size(sweep_chunk_size)
-    nk = length(domain.K)
-    K1 = nk ≥ 2 ? _y_extension_scale(even_extension) * domain.K[2] : 0.0
-
-    ms = sort!(unique(m for j in js for m in (0:(nk - 1)) .* j))
-    pos = Dict(m => i for (i, m) in enumerate(ms))
-    nu = length(ms)
+    (; keys, maps, qdata) = _levels_qdata(domain, Pe, J, js;
+        precision_policy = precision_policy, qc0 = qc0, qc = qc,
+        even_extension = even_extension)
+    pos = Dict(m => i for (i, m) in enumerate(keys))
+    nu = length(keys)
 
     uqs = Vector{Union{ComplexF64, Complex{BigFloat}}}(undef, nu)
     uan = Vector{Any}(undef, nu)
@@ -537,18 +557,48 @@ function _collect_spectral_levels(domain::Domain, Pe::Real, J::Integer,
     ubn = compute_odd ? Vector{Any}(undef, nu) : nothing
     uBk = compute_odd ? Vector{Any}(undef, nu) : nothing
 
-    qdata = _q_values_from_keys(ms, K1, Pe, J;
-        precision_policy = precision_policy, qc0 = qc0, qc = qc)
     _solve_q_bands!(uqs, uan, ubn, uAk, uBk, qdata, Ns, β, "Computing spectral bases";
         Nmax = Nmax, parallel = parallel, show_progress = show_progress,
         compute_odd = compute_odd, sweep_chunk_size = sweep_chunk_size)
 
-    return map(js) do j
-        ik = [pos[(n - 1) * j] for n in 1:nk]
+    return map(maps) do map_j
+        ik = [pos[m] for m in map_j]
         (; qs = uqs[ik], an = Vector{Any}(uan[ik]), Ak = Vector{Any}(uAk[ik]),
             bn = compute_odd ? Vector{Any}(ubn[ik]) : nothing,
             Bk = compute_odd ? Vector{Any}(uBk[ik]) : nothing)
     end
+end
+
+# The distinct keys of the levels `j ∈ js` of a set (sorted), each level's map from
+# wavenumber to key (`m = (n − 1)·j`), and the q of each key (`_q_values_from_keys`).
+function _levels_qdata(domain::Domain, Pe::Real, J::Integer,
+        js::AbstractVector{<:Integer}; precision_policy, qc0, qc, even_extension::Bool)
+    nk = length(domain.K)
+    K1 = nk ≥ 2 ? _y_extension_scale(even_extension) * domain.K[2] : 0.0
+    maps = [collect((0:(nk - 1)) .* j) for j in js]
+    keys = sort!(unique(reduce(vcat, maps; init = Int[])))
+    qdata = _q_values_from_keys(keys, K1, Pe, J;
+        precision_policy = precision_policy, qc0 = qc0, qc = qc)
+    return (; keys, maps, qdata)
+end
+
+# `spectral_io = :write` / `:refresh` for one basis: solve chunk by chunk, writing each
+# chunk to `path` and releasing it. The q are those of `:compute`. The basis
+# is read back from the file until `:write` returns a handle to it.
+function _stream_spectral_basis(path::AbstractString, meta, domain::Domain, Pe, Ns, β;
+        precision_policy, qc0, qc, parallel::Bool, show_progress::Bool,
+        compute_odd::Bool, sweep_chunk_size, even_extension::Bool)
+    (; keys, qdata) = _single_basis_qdata(domain, abs(Pe);
+        precision_policy = precision_policy, qc0 = qc0, qc = qc,
+        even_extension = even_extension)
+    _write_pooled_file(path, meta; kind = _SINGLE_BASIS_KIND, keys = keys,
+        maps = [keys], Pes = [Float64(Pe)]) do sink
+        _solve_q_bands(sink, qdata, Ns, β, "Computing spectral basis";
+            parallel = parallel, show_progress = show_progress,
+            compute_odd = compute_odd,
+            sweep_chunk_size = _write_chunk_size(sweep_chunk_size))
+    end
+    return _read_spectral_data(path)
 end
 
 """
@@ -567,7 +617,10 @@ Collect eigenpairs for the alongstream wavenumber sweep.
 
 When `filename` is provided, `spectral_io` controls local spectral-data I/O:
 `:compute` ignores disk, `:read` returns data from `filename`, and `:write` or
-`:refresh` compute the basis and then write it to `filename`.
+`:refresh` write the basis to `filename` while it is computed: each chunk of
+`sweep_chunk_size` wavenumbers (default `4 × Threads.nthreads()` under these modes) is
+written as soon as it is solved and then released. The file appears at `filename`
+only once it is complete. Files written before schema 3 are rejected on read.
 
 `:read` builds no basis, but first checks that the file was written for this call.
 It must match `Pe` (sign included), `Ns`, the domain (`L`, `M`, `Nx`, `Ny`),
@@ -598,6 +651,12 @@ function shear_basis(U::AbstractVector, Pe, domain::Domain, Ns;
         even_extension = even_extension)
     spectral_mode === :read &&
         return _read_spectral_data(spectral_path; expected = meta)
+    spectral_mode in (:write, :refresh) &&
+        return _stream_spectral_basis(spectral_path, meta, domain, Pe, Ns, β;
+            precision_policy = precision_policy, qc0 = qc0, qc = qc,
+            parallel = parallel, show_progress = show_progress,
+            compute_odd = compute_odd, sweep_chunk_size = sweep_chunk_size,
+            even_extension = even_extension)
 
     data = _collect_spectral_data(domain, abs(Pe), Ns, β;
         precision_policy = precision_policy, qc0 = qc0, qc = qc,
@@ -607,11 +666,8 @@ function shear_basis(U::AbstractVector, Pe, domain::Domain, Ns;
         sweep_chunk_size = sweep_chunk_size,
         even_extension = even_extension)
 
-    basis = SpectralBasis(
+    return SpectralBasis(
         data.qs, β0, β, data.an, data.bn, data.Ak, data.Bk, Pe, even_extension)
-    spectral_mode in (:write, :refresh) && _write_spectral_data(spectral_path, basis, meta)
-
-    return basis
 end
 
 """
@@ -654,6 +710,12 @@ function shear_basis(
         even_extension = even_extension)
     spectral_mode === :read &&
         return _read_spectral_data(spectral_path; expected = meta)
+    spectral_mode in (:write, :refresh) &&
+        return _stream_spectral_basis(spectral_path, meta, domain, Pe, Ns, β;
+            precision_policy = precision_policy, qc0 = qc0, qc = qc,
+            parallel = parallel, show_progress = show_progress,
+            compute_odd = compute_odd, sweep_chunk_size = sweep_chunk_size,
+            even_extension = even_extension)
 
     data = _collect_spectral_data(domain, abs(Pe), Ns, β;
         precision_policy = precision_policy, qc0 = qc0, qc = qc,
@@ -663,11 +725,8 @@ function shear_basis(
         sweep_chunk_size = sweep_chunk_size,
         even_extension = even_extension)
 
-    basis = SpectralBasis(
+    return SpectralBasis(
         data.qs, β0, β, data.an, data.bn, data.Ak, data.Bk, Pe, even_extension)
-    spectral_mode in (:write, :refresh) && _write_spectral_data(spectral_path, basis, meta)
-
-    return basis
 end
 
 """
@@ -776,7 +835,8 @@ from `shear_basis`'s by about one Float64 ulp.
   `sweep_chunk_size`: passed to every `shear_basis` call.
 - `filename`, `spectral_io`: local file I/O for the whole set of bases, with the
   modes of `shear_basis`. `:compute` ignores disk. `:write` and `:refresh`
-  compute every basis and then write them all to the one file `filename`. `:read`
+  write the set to the one file `filename` while it is computed, chunk by chunk,
+  storing each distinct q once and releasing each chunk once written. `:read`
   builds no basis: it loads the set from `filename` after checking that it was
   written for this call, with the same `nt` and `Pe` and the same fields that
   `shear_basis(:read)` compares (`Ns`, domain, flow coefficients, precision
@@ -823,8 +883,29 @@ function shear_iter_bases(U::Union{Symbol, AbstractVector}, dom::Domain, Pe::Rea
             compute_odd = compute_odd, even_extension = even_extension)
         bases = _read_bases_set(spectral_path; nt = nt, Pe = Pe, levels = vals_pos,
             expected = expected)
+    elseif spectral_mode in (:write, :refresh)
+        # one sweep over the distinct q of all levels, each chunk written to
+        # the file and released as it is solved
+        _, β0, β, even_extension = flow_decomposition(U, dom)
+        J = 2^nt
+        meta = _spectral_io_metadata(dom, Pe, Ns, β0, β;
+            precision_policy = precision_policy, qc0 = qc0, qc = qc,
+            compute_odd = compute_odd, even_extension = even_extension)
+        (; keys, maps, qdata) = _levels_qdata(dom, abs(Pe), J,
+            [_level_index(v, J) for v in vals_pos];
+            precision_policy = precision_policy, qc0 = qc0, qc = qc,
+            even_extension = even_extension)
+        _write_pooled_file(spectral_path, meta; kind = _BASES_SET_KIND, keys = keys,
+            maps = maps, Pes = Pe .* vals_pos, nt = nt, levels = vals_pos) do sink
+            _solve_q_bands(sink, qdata, Ns, β, "Computing spectral bases";
+                parallel = parallel, show_progress = show_progress,
+                compute_odd = compute_odd,
+                sweep_chunk_size = _write_chunk_size(sweep_chunk_size))
+        end
+        # read back until `:write` returns a handle to the file
+        bases = _read_bases_set(spectral_path; nt = nt, Pe = Pe, levels = vals_pos)
     else
-        # one sweep over the distinct q of all levels (NFR-002), not one per level
+        # one sweep over the distinct q of all levels, not one per level
         _, β0, β, even_extension = flow_decomposition(U, dom)
         J = 2^nt
         levels = _collect_spectral_levels(dom, abs(Pe), J,
@@ -836,15 +917,6 @@ function shear_iter_bases(U::Union{Symbol, AbstractVector}, dom::Domain, Pe::Rea
         bases = SpectralBasis[SpectralBasis(d.qs, β0, β, d.an, d.bn, d.Ak, d.Bk,
                                   Pe * v, even_extension)
                               for (d, v) in zip(levels, vals_pos)]
-        if spectral_mode in (:write, :refresh)
-            meta = _spectral_io_metadata(dom, Pe, Ns, bases[1].β0, bases[1].β;
-                precision_policy = precision_policy,
-                qc0 = qc0,
-                qc = qc,
-                compute_odd = compute_odd,
-                even_extension = bases[1].even_extension)
-            _write_bases_set(spectral_path, bases, meta; nt = nt, levels = vals_pos)
-        end
     end
 
     Pe_vals = Pe * nft # truly negative values

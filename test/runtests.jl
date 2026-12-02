@@ -135,7 +135,7 @@ include("fixtures.jl")
         @test even_meta.even_extension === false
         @test even_meta.nk == length(dom.K)
         @test even_meta.has_odd === false
-        @test even_meta.key_widths == (qs = 6, an = 6, Ak = 6)
+        @test even_meta.nkeys == length(dom.K)
         @test even_meta.domain_L == dom.L
         @test even_meta.domain_M == dom.M
         @test even_meta.domain_Nx == dom.Nx
@@ -192,7 +192,7 @@ include("fixtures.jl")
         odd_meta = StirMix.open_metadata(odd_path)
         @test odd_meta.compute_odd === true
         @test odd_meta.has_odd === true
-        @test odd_meta.key_widths == (qs = 6, an = 6, Ak = 6, bn = 6, Bk = 6)
+        @test odd_meta.nkeys == length(dom.K)
 
         read_odd = compute_basis(:cos, Pe, dom, 10;
             show_progress = false,
@@ -268,48 +268,12 @@ include("fixtures.jl")
             @test f["meta/Ns"] == 10
         end
 
-        entries_path = joinpath(tmp, "entries.jld2")
-        values = Any[ComplexF64[1], ComplexF64[2, 3]]
-        jldopen(entries_path, "w") do f
-            StirMix._write_spectral_entries!(f, "vals", values)
-        end
-        jldopen(entries_path, "r") do f
-            @test StirMix._spectral_entry_key("vals", 2) == "data/vals/000002"
-            @test StirMix._spectral_entry_key_width(2) == 6
-            @test f["data/vals/length"] == 2
-            @test f["data/vals/key_width"] == 6
-            @test StirMix._read_spectral_entries(f, "vals", 2) == values
-            @test_throws ArgumentError StirMix._read_spectral_entries(f, "vals", 3)
-        end
-        # this test if for when there are a lot of q-entries being stored
-        # necessary since writing q-entries pads with 6 zeros the keys by default
-        wide_entries_path = joinpath(tmp, "wide-entries.jld2")
-        wide_values = SparseTestEntries(1_000_000, Dict(1 => "first", 1_000_000 => "last"))
-        jldopen(wide_entries_path, "w") do f
-            StirMix._write_spectral_entries!(f, "wide", wide_values)
-        end
-        jldopen(wide_entries_path, "r") do f
-            @test StirMix._spectral_entry_key_width(999_999) == 6
-            @test StirMix._spectral_entry_key_width(1_000_000) == 7
-            @test StirMix._spectral_entry_key("wide", 1, 7) == "data/wide/0000001"
-            @test f["data/wide/length"] == 1_000_000
-            @test f["data/wide/key_width"] == 7
-            @test f["data/wide/0000001"] == "first"
-            @test f["data/wide/1000000"] == "last"
-            @test !haskey(f, "data/wide/000001")
-        end
-
-        legacy_entries_path = joinpath(tmp, "legacy-entries.jld2")
-        jldopen(legacy_entries_path, "w") do f
-            f["data/legacy/length"] = 2
-            f["data/legacy/000001"] = "old-first"
-            f["data/legacy/000002"] = "old-second"
-        end
-        jldopen(legacy_entries_path, "r") do f
-            @test !haskey(f, "data/legacy/key_width")
-            @test StirMix._read_spectral_entries(f, "legacy", 2) ==
-                  Any["old-first", "old-second"]
-        end
+        # pool and level group names widen past 6 digits
+        @test StirMix._spectral_entry_key_width(2) == 6
+        @test StirMix._spectral_entry_key_width(999_999) == 6
+        @test StirMix._spectral_entry_key_width(1_000_000) == 7
+        @test StirMix._pool_root(2, 6) == "pool/000002/"
+        @test StirMix._level_root(1, 7) == "level/0000001/"
 
         basis = StirMix.SpectralBasis(
             Any[0.0 + 0.0im, 1.0im],
@@ -331,10 +295,12 @@ include("fixtures.jl")
             @test f["meta/schema_version"] == StirMix._SPECTRAL_DATA_SCHEMA_VERSION
             @test f["meta/Ns_isnothing"] === true
             @test f["meta/precision_policy"] == "mixed"
-            @test f["data/nk"] == 2
-            @test f["data/has_odd"] === true
-            @test f["data/an/length"] == 2
-            @test haskey(f, "data/Bk/000002")
+            @test f["meta/kind"] == "basis"
+            @test f["meta/nlevels"] == 1
+            @test f["level/000001/map"] == [0, 1]
+            @test f["pool/keys"] == [0, 1]
+            @test f["pool/has_odd"] === true
+            @test haskey(f, "pool/000001/Bk")
         end
 
         loaded = StirMix._read_spectral_data(spectral_path)
@@ -2013,6 +1979,111 @@ include("fixtures.jl")
                 end
             end
             @test err < tol
+        end
+    end
+
+    @testset ":write streams a pooled file, one entry per distinct q (NFR-001)" begin
+        dom = domain(1, 1, 32, 16)
+        nk = length(dom.K)
+        ft = sin.(2π .* range(0, 1, length = 30))
+        nt, Pe_s, Ns = 2, 20.0, 12
+        nkeys = length(unique(m for j in 0:(2^nt) for m in (0:(nk - 1)) .* j))
+        # BigFloat band above qc0 = 5, odd modes included
+        kw = (; show_progress = false, precision_policy = :mixed, qc0 = 5.0, qc = 1e9,
+            compute_odd = true)
+        same(a, b) = typeof.(a.qs) == typeof.(b.qs) && a.qs == b.qs &&
+                     a.an == b.an && a.Ak == b.Ak && a.bn == b.bn && a.Bk == b.Bk &&
+                     a.β0 == b.β0 && a.β == b.β && a.Pe == b.Pe &&
+                     a.even_extension == b.even_extension
+
+        mktempdir() do tmp
+            # :write gives what :compute gives, whatever the chunk size
+            single_c = compute_basis(:cos, Pe_s, dom, Ns; kw...)
+            set_c = compute_basis(:cos, Pe_s, dom, ft, Ns; nt = nt, kw...)
+            for C in (nothing, 1, 5)
+                p1 = joinpath(tmp, "single-$C.jld2")
+                @test same(
+                    compute_basis(:cos, Pe_s, dom, Ns; sweep_chunk_size = C,
+                        filename = p1, spectral_io = :write, kw...),
+                    single_c)
+                @test same(
+                    compute_basis(:cos, Pe_s, dom, Ns; filename = p1,
+                        spectral_io = :read, kw...),
+                    single_c)
+                ps = joinpath(tmp, "set-$C.jld2")
+                set_w = compute_basis(:cos, Pe_s, dom, ft, Ns; nt = nt,
+                    sweep_chunk_size = C, filename = ps, spectral_io = :write, kw...)
+                @test all(same(a, b) for (a, b) in zip(set_w.basis, set_c.basis))
+                set_r = compute_basis(:cos, Pe_s, dom, ft, Ns; nt = nt,
+                    filename = ps, spectral_io = :read, kw...)
+                @test all(same(a, b) for (a, b) in zip(set_r.basis, set_c.basis))
+                # levels read back share the loaded entry of a shared q
+                ids = IdDict{Any, Nothing}()
+                for b in set_r.basis, A in b.Ak
+                    ids[A] = nothing
+                end
+                @test length(ids) == nkeys
+            end
+
+            # the set file holds one pool entry per distinct key, and level maps
+            jldopen(joinpath(tmp, "set-nothing.jld2"), "r") do f
+                @test f["meta/kind"] == "basis_set"
+                @test f["meta/schema_version"] == 3
+                @test length(f["pool/keys"]) == nkeys
+                @test count(k -> all(isdigit, k), keys(f["pool"])) == nkeys
+                @test f["level/000001/map"] == zeros(Int, nk)
+                @test f["level/000003/map"] == collect((0:(nk - 1)) .* 2)
+            end
+            @test StirMix.open_metadata(joinpath(tmp, "single-nothing.jld2")).nkeys == nk
+
+            # the sink is handed one chunk at a time, every index once
+            _, β0, β, ext = StirMix.flow_decomposition(:cos, dom)
+            (; qdata) = StirMix._levels_qdata(dom, Pe_s, 2^nt, 0:(2^nt);
+                precision_policy = :mixed, qc0 = 5.0, qc = 1e9, even_extension = ext)
+            seen, sizes = Int[], Int[]
+            StirMix._solve_q_bands(qdata, Ns, β, "test"; show_progress = false,
+                compute_odd = false, sweep_chunk_size = 4) do idx, qs, an, Ak, bn, Bk
+                push!(sizes, length(idx))
+                append!(seen, idx)
+                @test length(qs) == length(an) == length(Ak) == length(idx)
+                @test bn === nothing && Bk === nothing
+            end
+            @test maximum(sizes) ≤ 4
+            @test sort(seen) == 1:nkeys
+            @test StirMix._write_chunk_size(nothing) == 4 * Threads.nthreads()
+
+            # an interrupted or incomplete write leaves no file and no temporary file
+            meta = StirMix._spectral_io_metadata(dom, Pe_s, Ns, β0, β;
+                precision_policy = :float64, qc0 = 1000.0, qc = nothing,
+                compute_odd = false, even_extension = ext)
+            before = readdir(tmp)
+            p = joinpath(tmp, "interrupted.jld2")
+            @test_throws ErrorException StirMix._write_pooled_file(p, meta;
+                kind = "basis", keys = [0, 1], maps = [[0, 1]], Pes = [Pe_s]) do sink
+                error("interrupted")
+            end
+            @test_throws ArgumentError StirMix._write_pooled_file(p, meta;
+                kind = "basis", keys = [0, 1], maps = [[0, 1]], Pes = [Pe_s]) do sink
+                sink(1:1, [0.0im], Any[[0.0im]], Any[zeros(ComplexF64, 1, 1)],
+                    nothing, nothing)
+            end
+            @test readdir(tmp) == before
+
+            # a missing pool entry, and a file from before schema 3, are rejected
+            p1 = joinpath(tmp, "single-1.jld2")
+            jldopen(p1, "a+") do f
+                delete!(f, "pool/000001/Ak")
+            end
+            @test_throws ArgumentError StirMix._read_spectral_data(p1)
+            ps = joinpath(tmp, "set-1.jld2")
+            jldopen(ps, "a+") do f
+                delete!(f, "meta/schema_version")
+                f["meta/schema_version"] = 2
+            end
+            @test rejects(
+                () -> compute_basis(:cos, Pe_s, dom, ft, Ns; nt = nt, filename = ps,
+                    spectral_io = :read, kw...),
+                "schema version 2", "recompute")
         end
     end
 end
