@@ -1961,6 +1961,5 @@ include("fixtures.jl")
         ft = [0.0, 0.5, 1.0, -1.0]
         set0 = compute_basis(:linear, 5.0, dom, ft, 20; nt = 1, kw...)
         @test all(b -> b.bn === nothing && b.Bk === nothing, set0.basis)
-        end
     end
 end
