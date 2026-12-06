@@ -1,7 +1,7 @@
 
 const _ONLY_2D_KEYWORDS = (:modal, :compute_Φky, :shift, :_stepping)
 
-# the time stepping of the explicit 2-D solve (TASK-016), an internal keyword:
+# the time stepping of the explicit 2-D solve, an internal keyword:
 # `:default` steps with the basis eigenvectors as stored (in BigFloat for BigFloat
 # entries); `:float64` builds W = By·ComplexF64(Ak·Diagonal(projection)) once per
 # wavenumber and steps with f = W·exp(-tλ) in Float64
