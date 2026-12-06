@@ -1989,7 +1989,7 @@ include("fixtures.jl")
         end
     end
 
-    @testset ":write streams a pooled file, one entry per distinct q (NFR-001)" begin
+    @testset ":write streams a pooled file, one entry per distinct q" begin
         dom = domain(1, 1, 32, 16)
         nk = length(dom.K)
         ft = sin.(2π .* range(0, 1, length = 30))
@@ -2094,7 +2094,7 @@ include("fixtures.jl")
         end
     end
 
-    @testset ":write returns a handle; evolve loads from the file (NFR-001)" begin
+    @testset ":write returns a handle; evolve loads from the file" begin
         rd = fixture(:square_rd)
         dom = rd.phys
         b, b_rot = fixture(:square_cos), fixture(:square_cos_rot)
@@ -2222,6 +2222,26 @@ include("fixtures.jl")
         tr = range(0.05; step = 0.05, length = 6)
         @test relerr(renewing_flows(rd, b, br, T0, tr, 2; f64...),
             renewing_flows(rd, b, br, T0, tr, 2; quiet...)) ≤ tol
+
+        # per-level cache of V = By·ComplexF64(Ak) for BigFloat entries: built once,
+        # reused by both signs, and giving the uncached W
+        γ, γ_o = StirMix.y_modes(fy, dom; extend = false)
+        kbig = findall(q -> q isa Complex{BigFloat}, b.qs)
+        @test !isempty(kbig)
+        vc = Vector{Any}(nothing, length(dom.K))
+        prep(sPe; kw...) = StirMix._prepare_coefficient_mode_work(dom, b, γ, γ_o, sPe,
+            nothing; stepping = :float64, kw...)
+        prep(Pe; vcache = vc)
+        @test all(vc[k] !== nothing && vc[k].V_o !== nothing for k in kbig)
+        @test all(vc[k] === nothing for k in setdiff(eachindex(vc), kbig))
+        Vs = [vc[k].V for k in kbig]
+        for sPe in (Pe, -Pe)
+            wc = prep(sPe; vcache = vc)
+            @test all(vc[k].V === V for (k, V) in zip(kbig, Vs))
+            wn = prep(sPe)
+            @test all(relerr(wc[k].W, wn[k].W) ≤ 1e-12 for k in kbig)
+            @test all(relerr(wc[k].W_o, wn[k].W_o) ≤ 1e-12 for k in kbig)
+        end
 
         @test rejects(() -> evolve(dom, b, T0, tv; _stepping = :big, quiet...),
             "_stepping must be one of")
