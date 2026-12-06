@@ -2165,4 +2165,69 @@ include("fixtures.jl")
             @test occursin("levels", sprint(show, hs.basis))   # printing does not load
         end
     end
+
+    @testset "_stepping = :float64 matches the default stepping" begin
+        """This testing may be removed in the future. For now, 
+        we are considering the :float64 as experimental.
+        """
+        relerr(A, B) = maximum(abs, A .- B) / maximum(abs, B)
+        tol = 1e-10   # relative field difference
+        Pe, Ns = 10.0, 40
+        # q = 20(k − 1) on this grid: k = 2..10 in BigFloat, k ≥ 11 in HR
+        mixed = (; precision_policy = :mixed, qc0 = 20.0, qc = 200.0,
+            show_progress = false)
+        quiet = (; show_progress = false)
+        f64 = (; show_progress = false, _stepping = :float64)
+        tv = range(0, 0.2, length = 5)
+
+        rd = rot_domain(1, 32, 32)
+        dom = rd.phys
+        # not symmetric about y = π, so the odd modes are used without the extension
+        T0 = exp.(-(dom.y .- 2.0) .^ 2 ./ 0.2) * transpose(exp.(-dom.x .^ 2 ./ 0.1))
+
+        b = compute_basis(:cos, Pe, dom, Ns; compute_odd = true, mixed...)
+        @test any(q -> q isa Complex{BigFloat}, b.qs)
+        for sPe in (Pe, -Pe)
+            @test relerr(evolve(dom, b, T0, tv; Pe = sPe, f64...),
+                evolve(dom, b, T0, tv; Pe = sPe, quiet...)) ≤ tol
+        end
+
+        bl = compute_basis(:linear, Pe, dom, Ns; mixed...)
+        for sPe in (Pe, -Pe)
+            @test relerr(evolve(dom, bl, T0, tv; Pe = sPe, f64...),
+                evolve(dom, bl, T0, tv; Pe = sPe, quiet...)) ≤ tol
+        end
+
+        # profile forms: real and complex fy with Ccoeffs
+        fy = exp.(-(dom.y .- 2.0) .^ 2 ./ 0.2)
+        C = zeros(ComplexF64, length(dom.K))
+        C[2:6] .= 0.3
+        @test relerr(evolve(dom, b, fy, C, tv; f64...),
+            evolve(dom, b, fy, C, tv; quiet...)) ≤ tol
+        # the complex form returns (T, spectrum_star)
+        @test relerr(first(evolve(dom, b, ComplexF64.(fy), C, tv; f64...)),
+            first(evolve(dom, b, ComplexF64.(fy), C, tv; quiet...))) ≤ tol
+
+        # a set of bases
+        tvals = range(0, 0.3, length = 12)
+        ft = sin.(2π .* range(0, 1, length = length(tvals)))
+        bs = compute_basis(:cos, Pe, dom, ft, Ns; nt = 1, compute_odd = true, mixed...)
+        @test relerr(evolve(dom, bs, T0, tvals; f64...),
+            evolve(dom, bs, T0, tvals; quiet...)) ≤ tol
+
+        # rotated, and renewing flows
+        br = compute_basis(:cos, Pe, rd, Ns; compute_odd = true, mixed...)
+        @test relerr(evolve(rd, br, T0, tv; f64...), evolve(rd, br, T0, tv; quiet...)) ≤
+              tol
+        tr = range(0.05; step = 0.05, length = 6)
+        @test relerr(renewing_flows(rd, b, br, T0, tr, 2; f64...),
+            renewing_flows(rd, b, br, T0, tr, 2; quiet...)) ≤ tol
+
+        @test rejects(() -> evolve(dom, b, T0, tv; _stepping = :big, quiet...),
+            "_stepping must be one of")
+        @test rejects(
+            () -> evolve(dom, b, fy, C, tv; xs_average = true, _stepping = :float64,
+                quiet...),
+            "_stepping")
+    end
 end
