@@ -172,11 +172,16 @@ function _sine_y_basis(y::AbstractVector, R::Integer)
 end
 
 function _prepare_coefficient_mode_work_point(dom, basis, γ, γ_o, Pe, k, β0;
-        float64::Bool = false)
+        float64::Bool = false, vcache = nothing)
     conj_spectrum = Pe < 0
 
     Ak0 = basis.Ak[k]
-    Ak = conj_spectrum ? conj.(Ak0) : Ak0
+    # _stepping=:float64, a BigFloat entry of a set of
+    # bases keeps V = By·ComplexF64(Ak) in `vcache[k]` across runs; the conjugate
+    # spectrum of a negative level then uses conj(V), with no BigFloat copy conj.(Ak)
+    cached = float64 && vcache !== nothing &&
+             eltype(Ak0) <: Union{BigFloat, Complex{BigFloat}}
+    Ak = conj_spectrum && !cached ? conj.(Ak0) : Ak0
 
     R, Nn = size(Ak)
     Kk = 2π * dom.K[k]
@@ -198,29 +203,24 @@ function _prepare_coefficient_mode_work_point(dom, basis, γ, γ_o, Pe, k, β0;
     Tproj = promote_type(eltype(Ak), eltype(γ))
     projection = Vector{Tproj}(undef, Nn)
     if Nuse > 0
-        mul!(projection, transpose(view(Ak, 1:Nuse, :)), γlow)
+        if conj_spectrum && cached
+            # transpose(conj(Ak))·γ = conj(transpose(Ak)·conj(γ))
+            mul!(projection, transpose(view(Ak, 1:Nuse, :)), conj.(γlow))
+            conj!(projection)
+        else
+            mul!(projection, transpose(view(Ak, 1:Nuse, :)), γlow)
+        end
     else
         fill!(projection, zero(Tproj))
     end
 
-    By = _cosine_y_basis(_ytilde(dom), R)
-    Tfield = promote_type(eltype(By), eltype(projection))
-
-    e = Vector{ComplexF64}(undef, Nn)
-    modal = similar(projection)
-    coeff_y = Vector{Tproj}(undef, R)
-    f = Vector{Tfield}(undef, length(dom.y))
-
     tail = cosine_tail_data(_ytilde(dom), γ, Nn)
 
     Bk = nothing
+    R_o = 0
+    Nno = 0
     λ_o = nothing
     projection_o = nothing
-    By_o = nothing
-    e_o = nothing
-    modal_o = nothing
-    coeff_y_o = nothing
-    f_o = nothing
     tail_o = nothing
 
     if any(x -> abs(x) > 1e-6, γ_o)
@@ -243,27 +243,55 @@ function _prepare_coefficient_mode_work_point(dom, basis, γ, γ_o, Pe, k, β0;
             fill!(projection_o, zero(Tproj_o))
         end
 
+        tail_o = sine_tail_data(_ytilde(dom), γ_o, R_o)
+    end
+
+    if float64
+        # W·e with W rounded once to ComplexF64
+        if cached
+            V, V_o = _cached_V!(vcache, k, dom, Ak0, Bk)
+            W = (conj_spectrum ? conj(V) : V) .* transpose(ComplexF64.(projection))
+            # odd modes keep the default treatment: not conjugated
+            W_o = Bk === nothing ? nothing :
+                  V_o .* transpose(ComplexF64.(projection_o))
+        else
+            W = _cosine_y_basis(_ytilde(dom), R) *
+                ComplexF64.(Ak .* transpose(projection))
+            W_o = Bk === nothing ? nothing :
+                  _sine_y_basis(_ytilde(dom), R_o) *
+                  ComplexF64.(Bk .* transpose(projection_o))
+        end
+        ny = length(dom.y)
+        return (W = W, λ = λ, e = Vector{ComplexF64}(undef, Nn),
+            f = Vector{ComplexF64}(undef, ny), tail = tail,
+            W_o = W_o, λ_o = λ_o,
+            e_o = Bk === nothing ? nothing : Vector{ComplexF64}(undef, Nno),
+            f_o = W_o === nothing ? nothing : Vector{ComplexF64}(undef, ny),
+            tail_o = tail_o)
+    end
+
+    By = _cosine_y_basis(_ytilde(dom), R)
+    Tfield = promote_type(eltype(By), eltype(projection))
+
+    e = Vector{ComplexF64}(undef, Nn)
+    modal = similar(projection)
+    coeff_y = Vector{Tproj}(undef, R)
+    f = Vector{Tfield}(undef, length(dom.y))
+
+    By_o = nothing
+    e_o = nothing
+    modal_o = nothing
+    coeff_y_o = nothing
+    f_o = nothing
+
+    if Bk !== nothing
         By_o = _sine_y_basis(_ytilde(dom), R_o)
         Tfield_o = promote_type(eltype(By_o), eltype(projection_o))
 
         e_o = Vector{ComplexF64}(undef, Nno)
         modal_o = similar(projection_o)
-        coeff_y_o = Vector{Tproj_o}(undef, R_o)
+        coeff_y_o = Vector{eltype(projection_o)}(undef, R_o)
         f_o = Vector{Tfield_o}(undef, length(dom.y))
-
-        tail_o = sine_tail_data(_ytilde(dom), γ_o, R_o)
-    end
-
-    # Float64 stepping: f = W·e with W rounded once to ComplexF64
-    if float64
-        W = By * ComplexF64.(Ak .* transpose(projection))
-        W_o = Bk === nothing ? nothing :
-              By_o * ComplexF64.(Bk .* transpose(projection_o))
-        ny = length(dom.y)
-        return (W = W, λ = λ, e = e, f = Vector{ComplexF64}(undef, ny), tail = tail,
-            W_o = W_o, λ_o = λ_o, e_o = e_o,
-            f_o = W_o === nothing ? nothing : Vector{ComplexF64}(undef, ny),
-            tail_o = tail_o)
     end
 
     return (Ak = Ak, λ = λ, projection = projection, By = By, e = e,
@@ -273,20 +301,36 @@ function _prepare_coefficient_mode_work_point(dom, basis, γ, γ_o, Pe, k, β0;
         tail_o = tail_o)
 end
 
+# V = By·ComplexF64(Ak) and V_o = By_o·ComplexF64(Bk) of entry k, from `vcache[k]`,
+# built on first use. V_o is built the first time a run needs
+# odd modes. `vcache[k]` is written only by the task that prepares entry k.
+function _cached_V!(vcache, k, dom, Ak0, Bk)
+    c = vcache[k]
+    if c === nothing
+        V = _cosine_y_basis(_ytilde(dom), size(Ak0, 1)) * ComplexF64.(Ak0)
+        c = (V = V, V_o = nothing)
+    end
+    if Bk !== nothing && c.V_o === nothing
+        c = (V = c.V, V_o = _sine_y_basis(_ytilde(dom), size(Bk, 1)) * ComplexF64.(Bk))
+    end
+    vcache[k] = c
+    return c.V, c.V_o
+end
+
 # work for the x-modes `ks` (all of them by default); the other entries stay unset
 function _prepare_coefficient_mode_work(
         dom::Domain, basis::SpectralBasis,
         γ::Union{Vector{<:Number}, Matrix{ComplexF64}},
         γ_o::Union{Vector{<:Number}, Matrix{ComplexF64}},
         Pe::Real, β0::Union{Nothing, Real}, ks = eachindex(dom.K);
-        stepping::Symbol = :default, parallel::Bool = false)
+        stepping::Symbol = :default, parallel::Bool = false, vcache = nothing)
     any(x -> abs(x) > 1e-6, γ_o) && _require_basis_odd_coefficients(basis)
     float64 = _check_stepping(stepping) === :float64
 
     work = Vector{Any}(undef, length(dom.K))
     function point(k)
         _prepare_coefficient_mode_work_point(dom, basis, _mode_column(γ, k),
-            _mode_column(γ_o, k), Pe, k, β0; float64 = float64)
+            _mode_column(γ_o, k), Pe, k, β0; float64 = float64, vcache = vcache)
     end
     kv = collect(ks)
     if parallel && Threads.nthreads() > 1 && length(kv) > 1
@@ -496,7 +540,8 @@ end
 function _solve_explicit_core(dom::Domain, basis::SpectralBasis, γ, γ_o,
         Ccoeffs::AbstractVector{<:Number}, tvals;
         β0::Union{Nothing, Real}, Pe::Union{Nothing, Real}, show_progress::Bool,
-        parallel::Bool, modal::Bool, compute_Φky::Bool, stepping::Symbol = :default)
+        parallel::Bool, modal::Bool, compute_Φky::Bool, stepping::Symbol = :default,
+        vcache = nothing)
     _check_stepping(stepping)
     _dom, ny = _extended_domain(dom, basis)
     fyscale = 1 / _y_extension_scale(basis.even_extension)
@@ -514,7 +559,7 @@ function _solve_explicit_core(dom::Domain, basis::SpectralBasis, γ, γ_o,
             ik = modal ? findfirst(!iszero, Ccoeffs) : nothing
             work = _prepare_coefficient_mode_work(_dom, basis, γ, γ_o, _Pe, β0,
                 ik === nothing ? eachindex(_dom.K) : (ik,);
-                stepping = stepping, parallel = parallel && !modal)
+                stepping = stepping, parallel = parallel && !modal, vcache = vcache)
             spectrum = zeros(ComplexF64, ny, nx ÷ 2 + 1)
             field = Matrix{Float64}(undef, ny, nx)
             xplan = plan_irfft(spectrum, nx, 2)
@@ -604,7 +649,8 @@ function _solve_explicit_T0(dom::Domain, basis::SpectralBasis,
         show_progress::Bool = true,
         parallel::Bool = true,
         compute_Φky::Bool = false,
-        _stepping::Symbol = :default)
+        _stepping::Symbol = :default,
+        _vcache = nothing)
     # period of the uniform x grid; valid for any offset of x[1]
     # (this is 2π·dom.L, not dom.L )
     x_period = dom.x[end] - dom.x[1] + (dom.x[2] - dom.x[1])
@@ -617,7 +663,7 @@ function _solve_explicit_T0(dom::Domain, basis::SpectralBasis,
     T, spectrum_star = _solve_explicit_core(dom, basis, γ, γ_o,
         ones(ComplexF64, length(dom.K)), tvals;
         β0, Pe, show_progress, parallel, modal = false, compute_Φky,
-        stepping = _stepping)
+        stepping = _stepping, vcache = _vcache)
     return compute_Φky ? (T, spectrum_star) : T
 end
 
@@ -638,11 +684,18 @@ function _shear_evolve_2d(dom::Domain, bases::BasesIter,
     _with_progress(length(indT), "Computing time-evolving solution",
         "Time evolution aborted"; show = show_progress) do advance
         t0 = 0.0
+        # _stepping=:float64, one cache per |level|, shared
+        # by both signs, of V = By·ComplexF64(Ak) for the BigFloat entries
+        nk = length(dom.K)
+        vcaches = Dict{Int, Vector{Any}}()
         for it in eachindex(indT)
             i1, i2 = indT[it]
             tau = range(start = τ[i1], step = step(τ), stop = τ[i2]) .- t0
+            vc = _check_stepping(_stepping) === :float64 ?
+                 get!(() -> Vector{Any}(nothing, nk), vcaches, ivals[i1]) : nothing
             Tn = _shear_evolve_2d(dom, basis[ivals[i1]], T0, tau; show_progress = false,
-                parallel = true, β0 = β0, Pe = PEs[i1], _stepping = _stepping)
+                parallel = true, β0 = β0, Pe = PEs[i1], _stepping = _stepping,
+                _vcache = vc)
             T[i1:i2, :, :] = Tn
             T0 = Tn[end, :, :]
             t0 = τ[i2]
