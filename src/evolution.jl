@@ -1,5 +1,17 @@
 
-const _ONLY_2D_KEYWORDS = (:modal, :compute_Φky, :shift)
+const _ONLY_2D_KEYWORDS = (:modal, :compute_Φky, :shift, :_stepping)
+
+# the time stepping of the explicit 2-D solve (TASK-016), an internal keyword:
+# `:default` steps with the basis eigenvectors as stored (in BigFloat for BigFloat
+# entries); `:float64` builds W = By·ComplexF64(Ak·Diagonal(projection)) once per
+# wavenumber and steps with f = W·exp(-tλ) in Float64
+const _STEPPINGS = (:default, :float64)
+
+function _check_stepping(stepping::Symbol)
+    stepping in _STEPPINGS || throw(ArgumentError(
+        "_stepping must be one of $(_STEPPINGS); got $(repr(stepping))"))
+    return stepping
+end
 
 # y coefficients of x-mode k: the same vector for every k, or column k of a matrix
 _mode_column(γ::AbstractVector, ::Integer) = γ
@@ -159,7 +171,8 @@ function _sine_y_basis(y::AbstractVector, R::Integer)
     return B
 end
 
-function _prepare_coefficient_mode_work_point(dom, basis, γ, γ_o, Pe, k, β0)
+function _prepare_coefficient_mode_work_point(dom, basis, γ, γ_o, Pe, k, β0;
+        float64::Bool = false)
     conj_spectrum = Pe < 0
 
     Ak0 = basis.Ak[k]
@@ -239,6 +252,18 @@ function _prepare_coefficient_mode_work_point(dom, basis, γ, γ_o, Pe, k, β0)
         tail_o = sine_tail_data(_ytilde(dom), γ_o, R_o)
     end
 
+    # Float64 stepping: f = W·e with W rounded once to ComplexF64
+    if float64
+        W = By * ComplexF64.(Ak .* transpose(projection))
+        W_o = Bk === nothing ? nothing :
+              By_o * ComplexF64.(Bk .* transpose(projection_o))
+        ny = length(dom.y)
+        return (W = W, λ = λ, e = e, f = Vector{ComplexF64}(undef, ny), tail = tail,
+            W_o = W_o, λ_o = λ_o, e_o = e_o,
+            f_o = W_o === nothing ? nothing : Vector{ComplexF64}(undef, ny),
+            tail_o = tail_o)
+    end
+
     return (Ak = Ak, λ = λ, projection = projection, By = By, e = e,
         modal = modal, coeff_y = coeff_y, f = f, tail = tail,
         Bk = Bk, λ_o = λ_o, projection_o = projection_o, By_o = By_o,
@@ -251,13 +276,25 @@ function _prepare_coefficient_mode_work(
         dom::Domain, basis::SpectralBasis,
         γ::Union{Vector{<:Number}, Matrix{ComplexF64}},
         γ_o::Union{Vector{<:Number}, Matrix{ComplexF64}},
-        Pe::Real, β0::Union{Nothing, Real}, ks = eachindex(dom.K))
+        Pe::Real, β0::Union{Nothing, Real}, ks = eachindex(dom.K);
+        stepping::Symbol = :default, parallel::Bool = false)
     any(x -> abs(x) > 1e-6, γ_o) && _require_basis_odd_coefficients(basis)
+    float64 = _check_stepping(stepping) === :float64
 
     work = Vector{Any}(undef, length(dom.K))
-    for k in ks
-        work[k] = _prepare_coefficient_mode_work_point(
-            dom, basis, _mode_column(γ, k), _mode_column(γ_o, k), Pe, k, β0)
+    function point(k)
+        _prepare_coefficient_mode_work_point(dom, basis, _mode_column(γ, k),
+            _mode_column(γ_o, k), Pe, k, β0; float64 = float64)
+    end
+    kv = collect(ks)
+    if parallel && Threads.nthreads() > 1 && length(kv) > 1
+        Threads.@threads :dynamic for k in kv
+            work[k] = point(k)
+        end
+    else
+        for k in kv
+            work[k] = point(k)
+        end
     end
 
     return work
@@ -361,11 +398,9 @@ function _fill_mode_column!(col, f, f_o, phase, scale, self_conjugate::Bool)
     return nothing
 end
 
-function _solve_explicit_mode!(spectrum, work, dom, Ccoeffs, x0, nx, fyscale, t64, k;
-        spectrum_star = nothing)
-    wk = work[k]
-    Kk = 2π * dom.K[k]
-
+# the y profile of one x-mode at time t64, into wk.f (and wk.f_o): the default
+# stepping may use BigFloat, with the eigenvectors as stored
+function _solve_default_mode!(wk, t64, Kk, fyscale)
     @. wk.e = exp(-t64 * wk.λ)
     @. wk.modal = wk.projection * wk.e
     mul!(wk.coeff_y, wk.Ak, wk.modal)
@@ -378,6 +413,33 @@ function _solve_explicit_mode!(spectrum, work, dom, Ccoeffs, x0, nx, fyscale, t6
         mul!(wk.coeff_y_o, wk.Bk, wk.modal_o)
         mul!(wk.f_o, wk.By_o, wk.coeff_y_o)
         _add_tail!(wk.f_o, wk.tail_o, t64, Kk, fyscale)
+    end
+    return nothing
+end
+
+# the same, with the Float64 stepping: f = W·e
+function _solve_float64_mode!(wk, t64, Kk, fyscale)
+    @. wk.e = exp(-t64 * wk.λ)
+    mul!(wk.f, wk.W, wk.e)
+    _add_tail!(wk.f, wk.tail, t64, Kk, fyscale)
+
+    if wk.W_o !== nothing
+        @. wk.e_o = exp(-t64 * wk.λ_o)
+        mul!(wk.f_o, wk.W_o, wk.e_o)
+        _add_tail!(wk.f_o, wk.tail_o, t64, Kk, fyscale)
+    end
+    return nothing
+end
+
+function _solve_explicit_mode!(spectrum, work, dom, Ccoeffs, x0, nx, fyscale, t64, k;
+        spectrum_star = nothing)
+    wk = work[k]
+    Kk = 2π * dom.K[k]
+
+    if haskey(wk, :W)
+        _solve_float64_mode!(wk, t64, Kk, fyscale)
+    else
+        _solve_default_mode!(wk, t64, Kk, fyscale)
     end
 
     self_conjugate = _irfft_self_conjugate_mode(k, nx)
@@ -432,7 +494,8 @@ end
 function _solve_explicit_core(dom::Domain, basis::SpectralBasis, γ, γ_o,
         Ccoeffs::AbstractVector{<:Number}, tvals;
         β0::Union{Nothing, Real}, Pe::Union{Nothing, Real}, show_progress::Bool,
-        parallel::Bool, modal::Bool, compute_Φky::Bool)
+        parallel::Bool, modal::Bool, compute_Φky::Bool, stepping::Symbol = :default)
+    _check_stepping(stepping)
     _dom, ny = _extended_domain(dom, basis)
     fyscale = 1 / _y_extension_scale(basis.even_extension)
     _Pe = something(Pe, basis.Pe)
@@ -448,7 +511,8 @@ function _solve_explicit_core(dom::Domain, basis::SpectralBasis, γ, γ_o,
         _with_fftw_threads(parallel && !modal) do
             ik = modal ? findfirst(!iszero, Ccoeffs) : nothing
             work = _prepare_coefficient_mode_work(_dom, basis, γ, γ_o, _Pe, β0,
-                ik === nothing ? eachindex(_dom.K) : (ik,))
+                ik === nothing ? eachindex(_dom.K) : (ik,);
+                stepping = stepping, parallel = parallel && !modal)
             spectrum = zeros(ComplexF64, ny, nx ÷ 2 + 1)
             field = Matrix{Float64}(undef, ny, nx)
             xplan = plan_irfft(spectrum, nx, 2)
@@ -472,10 +536,12 @@ function _shear_evolve_2d(dom::Domain, basis::SpectralBasis, fy::Vector{Float64}
         Pe::Union{Nothing, Real} = nothing,
         show_progress::Bool = true,
         parallel::Bool = true,
-        modal::Bool = false)
+        modal::Bool = false,
+        _stepping::Symbol = :default)
     γ, γ_o = y_modes(fy, dom; extend = basis.even_extension)
     T, _ = _solve_explicit_core(dom, basis, γ, γ_o, Ccoeffs, tvals;
-        β0, Pe, show_progress, parallel, modal, compute_Φky = false)
+        β0, Pe, show_progress, parallel, modal, compute_Φky = false,
+        stepping = _stepping)
     return T
 end
 
@@ -486,10 +552,11 @@ function _shear_evolve_2d(dom::Domain, basis::SpectralBasis, fy::Vector{ComplexF
         show_progress::Bool = true,
         parallel::Bool = true,
         modal::Bool = false,
-        compute_Φky::Bool = false)
+        compute_Φky::Bool = false,
+        _stepping::Symbol = :default)
     γ, γ_o = y_modes(fy, dom; extend = basis.even_extension)
     return _solve_explicit_core(dom, basis, γ, γ_o, Ccoeffs, tvals;
-        β0, Pe, show_progress, parallel, modal, compute_Φky)
+        β0, Pe, show_progress, parallel, modal, compute_Φky, stepping = _stepping)
 end
 
 """
@@ -534,7 +601,8 @@ function _solve_explicit_T0(dom::Domain, basis::SpectralBasis,
         Pe::Union{Nothing, Real} = nothing,
         show_progress::Bool = true,
         parallel::Bool = true,
-        compute_Φky::Bool = false)
+        compute_Φky::Bool = false,
+        _stepping::Symbol = :default)
     # period of the uniform x grid; valid for any offset of x[1]
     # (this is 2π·dom.L, not dom.L )
     x_period = dom.x[end] - dom.x[1] + (dom.x[2] - dom.x[1])
@@ -546,14 +614,16 @@ function _solve_explicit_T0(dom::Domain, basis::SpectralBasis,
     # each x-mode carries its own y profile (a column of γ), so unit weights
     T, spectrum_star = _solve_explicit_core(dom, basis, γ, γ_o,
         ones(ComplexF64, length(dom.K)), tvals;
-        β0, Pe, show_progress, parallel, modal = false, compute_Φky)
+        β0, Pe, show_progress, parallel, modal = false, compute_Φky,
+        stepping = _stepping)
     return compute_Φky ? (T, spectrum_star) : T
 end
 
 function _shear_evolve_2d(dom::Domain, bases::BasesIter,
         T0::Matrix{Float64}, tvals;
         β0::Union{Nothing, Real} = nothing,
-        show_progress::Bool = true)
+        show_progress::Bool = true,
+        _stepping::Symbol = :default)
 
     # discretize time evolution
     indT = bases.indT
@@ -570,7 +640,7 @@ function _shear_evolve_2d(dom::Domain, bases::BasesIter,
             i1, i2 = indT[it]
             tau = range(start = τ[i1], step = step(τ), stop = τ[i2]) .- t0
             Tn = _shear_evolve_2d(dom, basis[ivals[i1]], T0, tau; show_progress = false,
-                parallel = true, β0 = β0, Pe = PEs[i1])
+                parallel = true, β0 = β0, Pe = PEs[i1], _stepping = _stepping)
             T[i1:i2, :, :] = Tn
             T0 = Tn[end, :, :]
             t0 = τ[i2]
