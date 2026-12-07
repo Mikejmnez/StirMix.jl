@@ -224,10 +224,12 @@ function _prepare_coefficient_mode_work_point(dom, basis, γ, γ_o, Pe, k, β0;
     tail_o = nothing
 
     if any(x -> abs(x) > 1e-6, γ_o)
-        Bk = basis.Bk[k]
+        Bk0 = basis.Bk[k]
+        Bk = conj_spectrum ? conj.(Bk0) : Bk0
         R_o, Nno = size(Bk)
 
         λ_o = ComplexF64.(basis.bn[k])
+        conj_spectrum && conj!(λ_o)
         @. λ_o = fy * λ_o / 4 + Kk^2 + βshift
 
         Nuse_o = min(R_o, length(γ_o))
