@@ -225,7 +225,8 @@ function _prepare_coefficient_mode_work_point(dom, basis, γ, γ_o, Pe, k, β0;
 
     if any(x -> abs(x) > 1e-6, γ_o)
         Bk0 = basis.Bk[k]
-        Bk = conj_spectrum ? conj.(Bk0) : Bk0
+        # as Ak: under the cache, conj(V_o) replaces a BigFloat copy conj.(Bk)
+        Bk = conj_spectrum && !cached ? conj.(Bk0) : Bk0
         R_o, Nno = size(Bk)
 
         λ_o = ComplexF64.(basis.bn[k])
@@ -238,7 +239,13 @@ function _prepare_coefficient_mode_work_point(dom, basis, γ, γ_o, Pe, k, β0;
         Tproj_o = promote_type(eltype(Bk), eltype(γ_o))
         projection_o = Vector{Tproj_o}(undef, Nno)
         if Nuse_o > 0
-            mul!(projection_o, transpose(view(Bk, 1:Nuse_o, :)), γlow_o)
+            if conj_spectrum && cached
+                # transpose(conj(Bk))·γ_o = conj(transpose(Bk)·conj(γ_o))
+                mul!(projection_o, transpose(view(Bk, 1:Nuse_o, :)), conj.(γlow_o))
+                conj!(projection_o)
+            else
+                mul!(projection_o, transpose(view(Bk, 1:Nuse_o, :)), γlow_o)
+            end
         else
             fill!(projection_o, zero(Tproj_o))
         end
@@ -251,9 +258,11 @@ function _prepare_coefficient_mode_work_point(dom, basis, γ, γ_o, Pe, k, β0;
         if cached
             V, V_o = _cached_V!(vcache, k, dom, Ak0, Bk)
             W = (conj_spectrum ? conj(V) : V) .* transpose(ComplexF64.(projection))
-            # odd modes keep the default treatment: not conjugated
+            # V and V_o are built from the unconjugated Ak0 and Bk0, so the cache
+            # serves both signs of a level; By and By_o are real
             W_o = Bk === nothing ? nothing :
-                  V_o .* transpose(ComplexF64.(projection_o))
+                  (conj_spectrum ? conj(V_o) : V_o) .*
+                  transpose(ComplexF64.(projection_o))
         else
             W = _cosine_y_basis(_ytilde(dom), R) *
                 ComplexF64.(Ak .* transpose(projection))
