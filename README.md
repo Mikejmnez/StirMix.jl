@@ -11,24 +11,36 @@ $$
 $$
 in a doubly-periodic domain. Both $\mathbf{u}(\mathbf{x},t_0)$ and $\kappa(\mathbf{x},t_0)$ are prescribed (kinematic), piecewise integrable functions, and the initial condition should be able to be written as
 
-with initial condition as a linear combination of separable functions according to
 $$
 \theta(\mathbf{x}, t=0) = \sum_{i}^{\infty}f_i(x)g_i(y)
 $$
-where both $f(x)$ and $g(y)$ are periodic, integrable functions with well-defined Fourier expansion. 
+where both $f(x)$ and $g(y)$ are periodic, integrable functions with well-defined Fourier expansion.
 
-## Method of solution
+### Why written in Julia?
 
-Relies on the Green's Function of the problem above, which requires computing all the spectra necessary for a given domain. To compute the spectral, it makes use of the [HillsFunction.jl](https://github.com/Mikejmnez/HillFunctions.jl) library to compute the eigenvalue spectra associated with the (instantaneous) shear flow - diffusivity ($\kappa$) pair
+The code to solve the eigenvalue problem was originally written in Python. The Python source code can be found in the [Hills-Eigenvalues](https://github.com/Mikejmnez/Hills-Eigenvalues) repository. We migrated the code to Julia since it supports `BigFloat` precision, something that is unavailable in Python. The equations and formulas used to compute the matrix construction, eigenvector normalization, and eigenfunction computation (and mappings) can be found in our Journal of Fluid Mechanics Paper:
 
-$$
-U(\chi, t_0) = \sum_{m=0}^{\infty}\alpha_{m}cos{(m\chi)}d\chi, \;\;\;\;\;\;\; \kappa(\chi, t_0) = \sum_{m=0}^{\infty}\beta_{m}cos{(m\chi)}d\chi
-$$
-Both shear flow $U(y)$ and $\kappa$ must be even function. If say $U$ is not even, then the solution is computed of the associated even periodic extension. 
+Jiménez-Urias, M. A., &amp; Haine, T. W. N. (2023). On the non-self-adjoint and multiscale character of passive scalar mixing under laminar advection. Journal of Fluid Mechanics, 973, A44. https://doi.org/10.1017/jfm.2023.748.
 
-### Associated even periodic extension
-In the case the instantaneous parallel flow or diffusivity fields are an even functions at any given instant ($t=t_0$), the solution in this computational method computes the spectra of the even periodic extension $U^*(\chi)$ / $\kappa^*(\chi)$. In this case, the initial condition is modified by asl well, with shift in the cross-stream direction followed by the introduction of an image initial condition, equidistant to the half-distance in the cross-stream direction. Thus, the even-periodic extension solution produces the desired solution when only considering half of the domain.
+All computations in the paper above were done with the original Python repository. We found in the original Python code that eigenspectra at `|q|>1000` presented large innacuracies. In `Julia`, `BigFloat` precision extends the range by an order of magnitude in `|q|`.
 
-## Contributing
+## Usage
+```julia
+using StirMix
 
-See the Developers section of the documentation: how to set up the code for development and run the tests ([`docs/src/developers/code.md`](docs/src/developers/code.md)), and how to build and check the documentation locally ([`docs/src/developers/docs.md`](docs/src/developers/docs.md)). Start with [`docs/src/developers/index.md`](docs/src/developers/index.md).
+Pe = 100
+Nx, Ny = 2000, 500
+L, M = 2, 1
+Ns = 150
+dom = domain(L, M, Nx, Ny);
+σ2_0 = 1/100
+
+time = range(0; step=0.015, length = 100)
+g_uni = ones(Float64,length(dom.y))
+f = @. 1*exp(-(((dom.x)/(sqrt(2*σ2_0))).^2))
+T0 = g_uni * transpose(f);
+
+Tc = evolve(dom, basis, T0, time);
+
+
+```
