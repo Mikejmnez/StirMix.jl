@@ -2,9 +2,9 @@
 
 [![Build Status](https://github.com/Mikejmnez/StirMix.jl/actions/workflows/CI.yml/badge.svg?branch=main)](https://github.com/Mikejmnez/StirMix.jl/actions/workflows/CI.yml?query=branch%3Amain)
 [![Coverage](https://codecov.io/gh/Mikejmnez/StirMix.jl/branch/main/graph/badge.svg)](https://codecov.io/gh/Mikejmnez/StirMix.jl)
+[![Aqua QA](https://juliatesting.github.io/Aqua.jl/dev/assets/badge.svg)](https://github.com/JuliaTesting/Aqua.jl)
 
-Computes exact solution to the initial value problem of the scalar tracer problem for a wide class of prescribed shear flows. The solutions are doubly periodic, but can be interpreted as **no-flux** in the cross-stream direction, and reentrant in the along-stream direction.
-
+Computes exact solutions to the initial value problem of the scalar tracer problem for a wide class of prescribed shear flows. The solutions are doubly periodic, but can be interpreted as **no-flux** in the cross-stream direction, and reentrant in the along-stream direction.
 
 $$
 \frac{\partial\theta}{\partial t} +  \mathbf{u}(x, y, t)\cdot\nabla\theta  = \nabla\cdot\left(\kappa(\mathbf{x},t)\nabla\theta \right) + \mathcal{S}(\mathbf{x}, t)
