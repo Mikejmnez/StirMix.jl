@@ -10,3 +10,5 @@ dev/*
 # Documenter
 docs/build/
 docs/Manifest.toml
+
+Manifest.toml

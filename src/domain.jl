@@ -40,10 +40,8 @@ function domain(L::Real, M::Integer, Nx::Integer, Ny::Integer)
     ω0 = 1 / Lx
     K = ω0 .* (0:(Nx ÷ 2))
     Δx = Lx / Nx
-    # create x array with cell-centred points, consistent with y
     x = -Lx / 2 .+ ((1:Nx) .- 0.5) .* Δx
     Δy = 2π * M / Ny
-    # create y array with cell-centred points, walls not included
     y = ((1:Ny) .- 0.5) .* Δy
     return Domain(L, M, Nx, Ny, x, y, K)
 end
