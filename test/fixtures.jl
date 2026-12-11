@@ -1,15 +1,5 @@
 # Shared test fixtures, in the spirit of pytest's conftest.py.
 #
-# `fixture(:name)` builds the named object the first time a testset asks for it and
-# returns the cached object after that. A fixture exists only for setup that at least
-# two testsets build identically and use (setup that a testset is testing stays in
-# that testset). Fixtures are shared, so a testset must not mutate one; a testset
-# that needs a basis of its own builds it locally.
-#
-# Fetch fixtures with `fixture(...)`, not through a variable of the outer testset:
-# an assignment in a nested @testset overwrites the outer variable for every later
-# testset.
-
 const _FIXTURES = Dict{Symbol, Function}()
 const _FIXTURE_CACHE = Dict{Symbol, Any}()
 

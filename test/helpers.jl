@@ -1,5 +1,4 @@
 # Test helpers shared by runtests.jl (not fixtures: see fixtures.jl).
-
 struct ProgressTestTimes{T}
     values::Vector{T}
     delay::Float64
