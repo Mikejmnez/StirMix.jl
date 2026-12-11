@@ -2,6 +2,7 @@ using StirMix
 using JLD2
 using Random
 using Test
+using Aqua
 
 include("helpers.jl")
 include("fixtures.jl")
@@ -2325,5 +2326,8 @@ include("fixtures.jl")
         @test_throws DimensionMismatch moments(T1[:, :, 1:(end - 1)], dom, 0)
         @test_throws DimensionMismatch moments(θg[:, 1:(end - 1)], dom, 0)
         @test_throws MethodError moments(T1, fixture(:square_rd), 0)
+    end
+    @testset "Aqua" begin
+        Aqua.test_all(StirMix)
     end
 end
