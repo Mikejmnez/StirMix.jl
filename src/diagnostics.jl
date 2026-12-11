@@ -1,3 +1,11 @@
+# the checks shared by both methods, run before any work on the data
+function _check_moments_args(dims::Symbol, n::Integer)
+    dims === :x || throw(ArgumentError(
+        "moments supports only dims = :x (the integral along x); got dims = :$dims"))
+    n >= 0 || throw(ArgumentError("moments needs n ≥ 0; got n = $n"))
+    return nothing
+end
+
 """
     moments(θ, dom, n; dims = :x, atol = 1e-6) -> M[t]
     moments(T, dom, n; dims = :x, atol = 1e-6) -> M[t]
@@ -57,14 +65,6 @@ M0, M1, M2 = (moments(T, dom, n) for n in 0:2)
 width = sqrt.(M2 ./ M0 .- (M1 ./ M0) .^ 2)    # width in x at each time
 ```
 """
-# the checks shared by both methods, run before any work on the data
-function _check_moments_args(dims::Symbol, n::Integer)
-    dims === :x || throw(ArgumentError(
-        "moments supports only dims = :x (the integral along x); got dims = :$dims"))
-    n >= 0 || throw(ArgumentError("moments needs n ≥ 0; got n = $n"))
-    return nothing
-end
-
 function moments(θ::AbstractMatrix{<:Real}, dom::Domain, n::Integer;
         dims::Symbol = :x, atol::Real = 1e-6)
     _check_moments_args(dims, n)
