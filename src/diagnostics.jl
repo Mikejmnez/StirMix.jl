@@ -1,4 +1,3 @@
-# the checks shared by both methods, run before any work on the data
 function _check_moments_args(dims::Symbol, n::Integer)
     dims === :x || throw(ArgumentError(
         "moments supports only dims = :x (the integral along x); got dims = :$dims"))
