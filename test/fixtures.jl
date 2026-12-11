@@ -36,6 +36,18 @@ _FIXTURES[:square_cos] = () -> compute_basis(:cos, 10.0, fixture(:square_rd).phy
 _FIXTURES[:square_cos_rot] = () -> compute_basis(:cos, 10.0, fixture(:square_rd), 40;
     show_progress = false, compute_odd = true)
 
+# --- long box (y-averaged vs 2-D solve, moments along x): Lx = 400π, Pe = 100, Ns = 60
+_FIXTURES[:long_dom] = () -> domain(200, 1, 512, 128)
+_FIXTURES[:long_cos] = () -> compute_basis(:cos, 100, fixture(:long_dom), 60;
+    show_progress = false, compute_odd = true)
+
+# --- even-extension flow (aspect ratio, moments): :linear, Pe = 10, Ns = 40 ---------
+_FIXTURES[:ext_dom] = () -> domain(4, 1, 64, 32)
+_FIXTURES[:ext_linear] = () -> compute_basis(:linear, 10, fixture(:ext_dom), 40;
+    show_progress = false, compute_odd = true)
+# Gaussian in y centred at π/2, next to the wall at y = 0
+_FIXTURES[:ext_g] = () -> @. exp(-((fixture(:ext_dom).y - π / 2)^2) / 0.2)
+
 # --- y-averaged time-varying solves: wide domain, Pe = 100, Ns = 100 ----------------
 _FIXTURES[:avg_dom] = () -> domain(200, 1, 2500, 250)
 # centred Gaussian in y, σ² = 1/10

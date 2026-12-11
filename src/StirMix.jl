@@ -15,12 +15,14 @@ include("spectral.jl")
 include("evolution.jl")
 include("flow.jl")
 include("reconstruction.jl")
+include("diagnostics.jl")
 
 export domain,
        renewing_flows,
        rot_domain,
        compute_basis,
        load_basis,
-       evolve
+       evolve,
+       moments
 
 end
