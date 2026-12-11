@@ -1,10 +1,5 @@
 
 const _ONLY_2D_KEYWORDS = (:modal, :compute_Φky, :shift, :_stepping)
-
-# the time stepping of the explicit 2-D solve, an internal keyword:
-# `:default` steps with the basis eigenvectors as stored (in BigFloat for BigFloat
-# entries); `:float64` builds W = By·ComplexF64(Ak·Diagonal(projection)) once per
-# wavenumber and steps with f = W·exp(-tλ) in Float64
 const _STEPPINGS = (:default, :float64)
 
 function _check_stepping(stepping::Symbol)
@@ -13,7 +8,7 @@ function _check_stepping(stepping::Symbol)
     return stepping
 end
 
-# y coefficients of x-mode k: the same vector for every k, or column k of a matrix
+# y coefficients of x-mode k
 _mode_column(γ::AbstractVector, ::Integer) = γ
 _mode_column(γ::AbstractMatrix, k::Integer) = γ[:, k]
 
@@ -97,9 +92,7 @@ function _require_basis_odd_coefficients(basis)
     return nothing
 end
 
-# the domain the solve runs on, and its number of y points; a basis that uses the
-# even periodic extension needs the doubled y grid (same aspect ratio: dom.L, not
-# the grid period)
+# the domain the solve runs on, and its number of y points
 function _extended_domain(dom::Domain, basis::SpectralBasis)
     basis.even_extension || return dom, length(dom.y)
     ny = 2 * length(dom.y)
@@ -543,9 +536,6 @@ function _solve_explicit_time!(T, it, t, spectrum, field, xplan, work,
     return nothing
 end
 
-# shared 2-D solve. γ and γ_o are the coefficients of the even and odd y-modes: a
-# vector (one profile for every x-mode, weighted by Ccoeffs) or a matrix (column k for
-# x-mode k). Returns (T, spectrum_star); spectrum_star is nothing unless compute_Φky.
 function _solve_explicit_core(dom::Domain, basis::SpectralBasis, γ, γ_o,
         Ccoeffs::AbstractVector{<:Number}, tvals;
         β0::Union{Nothing, Real}, Pe::Union{Nothing, Real}, show_progress::Bool,
@@ -660,15 +650,13 @@ function _solve_explicit_T0(dom::Domain, basis::SpectralBasis,
         compute_Φky::Bool = false,
         _stepping::Symbol = :default,
         _vcache = nothing)
-    # period of the uniform x grid; valid for any offset of x[1]
-    # (this is 2π·dom.L, not dom.L )
     x_period = dom.x[end] - dom.x[1] + (dom.x[2] - dom.x[1])
     # x-decomposition first; the y-extension (if any) acts row-independently, so it
     # is applied afterwards to the coefficients
     c0_2D, ce_2D, co_2D = normal_mode_decomposition(T0, dom.x; Lx = x_period, dim = 2)
     Ces = hcat(c0_2D ./ 2, complex_x_coeffs(ce_2D, co_2D))
     γ, γ_o = y_modes(Ces, dom; extend = basis.even_extension)
-    # each x-mode carries its own y profile (a column of γ), so unit weights
+
     T, spectrum_star = _solve_explicit_core(dom, basis, γ, γ_o,
         ones(ComplexF64, length(dom.K)), tvals;
         β0, Pe, show_progress, parallel, modal = false, compute_Φky,
