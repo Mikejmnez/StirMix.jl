@@ -25,6 +25,12 @@ Jiménez-Urias, M. A., &amp; Haine, T. W. N. (2023). On the non-self-adjoint and
 All computations in the paper above were done with the original Python repository. We found in the original Python code that eigenspectra at `|q|>1000` presented large innacuracies. In `Julia`, `BigFloat` precision extends the range by an order of magnitude in `|q|`.
 
 ## Usage
+Install via the repl as follows
+```julia
+] add StirMix
+```
+
+
 ```julia
 using StirMix
 
@@ -41,6 +47,4 @@ f = @. 1*exp(-(((dom.x)/(sqrt(2*σ2_0))).^2))
 T0 = g_uni * transpose(f);
 
 Tc = evolve(dom, basis, T0, time);
-
-
 ```
