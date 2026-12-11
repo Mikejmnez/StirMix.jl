@@ -1209,15 +1209,16 @@ include("fixtures.jl")
     end
 
     @testset "y-averaged soln matches the y-mean of the 2-D solve" begin
-        dom = domain(200, 1, 512, 128)
-        tvals = range(0, 0.2, length = 10)
+        dom = fixture(:long_dom)
+        tvals = fixture(:avg_tvals)
         Cmodes = zeros(ComplexF64, length(dom.K))
         Cmodes[2] = 0.5 + 0.5im
         Cmodes[4] = 0.3
         fx = StirMix.reconstruct_from_complex_coeffs(dom.x, 2π * dom.K, Cmodes)
-        for flow in (:linear, :cos)
-            basis = compute_basis(flow, 100, dom, 60; show_progress = false,
-                compute_odd = true)
+        for basis in (
+            compute_basis(:linear, 100, dom, 60; show_progress = false,
+                compute_odd = true),
+            fixture(:long_cos))
             for y0 in (π / 2, 2.4)   # define centering via y0
                 g = @. exp(-((dom.y - 2y0)^2) / 0.8)  # y0 is the centre in ỹ
                 T_avg = evolve(dom, basis, g, Cmodes, tvals; xs_average = true,
@@ -1304,14 +1305,13 @@ include("fixtures.jl")
         # The even-extension 2-D paths rebuild a domain internally; it must keep the
         # aspect ratio (dom.L, not the grid period). The averaged path uses dom
         # directly, so the 2-D y-mean must match it.
-        dom = domain(4, 1, 64, 32)
-        basis = compute_basis(:linear, 10, dom, 40; show_progress = false,
-            compute_odd = true)
+        dom = fixture(:ext_dom)
+        basis = fixture(:ext_linear)
         @test basis.even_extension
         tvals = range(0, 0.2, length = 5)
         C = zeros(ComplexF64, length(dom.K))
         C[2] = 1
-        g = @. exp(-((dom.y - π / 2)^2) / 0.2)
+        g = fixture(:ext_g)
         T_avg = evolve(dom, basis, g, C, tvals; xs_average = true, show_progress = false)
         fx = StirMix.reconstruct_from_complex_coeffs(dom.x, 2π * dom.K, C)
         ymean(T) = dropdims(sum(T; dims = 2); dims = 2) ./ length(dom.y)
@@ -2249,5 +2249,81 @@ include("fixtures.jl")
             () -> evolve(dom, b, fy, C, tv; xs_average = true, _stepping = :float64,
                 quiet...),
             "_stepping")
+    end
+
+    @testset "moments along x of the y-average: diagnostics.jl" begin
+        dom = fixture(:long_dom)   # Lx = 400π, long compared with σ = 10
+        ny, nx = length(dom.y), length(dom.x)
+        Lx = 2π * dom.L
+        Δx = Lx / nx
+        tv = fixture(:avg_tvals)
+        b = fixture(:long_cos)
+        quiet = (; show_progress = false)
+
+        T1 = ones(2, ny, nx)
+        @test size(moments(T1, dom, 0)) == (2,)
+        @test isapprox(moments(T1, dom, 0; atol = 0), fill(Lx, 2); rtol = 1e-13)
+        @test all(abs.(moments(T1, dom, 1; atol = 0)) .≤ 1e-9)   # terms of size Lx³
+        @test isapprox(moments(T1, dom, 2; atol = 0),
+            fill(Lx^3 / 12 - Lx * Δx^2 / 12, 2); rtol = 1e-13)
+
+        # Gaussian centred at x0
+        σ, x0 = 10.0, 15.0
+        g = @. exp(-(dom.x - x0)^2 / (2σ^2))
+        θg = repeat(transpose(g), 2, 1)
+        M0, M1, M2 = (moments(θg, dom, n; atol = 0) for n in 0:2)
+        @test isapprox(M0, fill(sqrt(2π) * σ, 2); rtol = 1e-13)
+        @test isapprox(M1 ./ M0, fill(x0, 2); rtol = 1e-13)
+        @test isapprox(sqrt.(M2 ./ M0 .- (M1 ./ M0) .^ 2), fill(σ, 2); rtol = 1e-13)
+
+        # a 3-D field is reduced to its y-mean first
+        Tvar = repeat(reshape(g, 1, 1, nx), 2, ny, 1) .* reshape(1 .+ cos.(dom.y), 1, ny, 1)
+        @test isapprox(moments(Tvar, dom, 2; atol = 0), moments(θg, dom, 2; atol = 0);
+            rtol = 1e-12)
+
+        # evolved field: integrating over x removes the advection, and the y-mean
+        # of an initial condition uniform in y gives M0 constant in time
+        T = evolve(dom, b, repeat(transpose(g), ny, 1), tv; quiet...)
+        M0t = moments(T, dom, 0; atol = 0)
+        @test size(M0t) == (length(tv),)
+        @test isapprox(M0t, fill(sqrt(2π) * σ, length(tv)); rtol = 1e-13)
+
+        # the 3-D solution and the averaged path (xs_average = true) give the same moments
+        fy = @. exp(-(dom.y - π)^2 / 0.5)
+        C = zeros(ComplexF64, length(dom.K))
+        C[1] = 1
+        C[2] = 0.5
+        fx = StirMix.reconstruct_from_complex_coeffs(dom.x, 2π .* dom.K, C)
+        T3 = evolve(dom, b, fy * transpose(fx), tv; quiet...)
+        Tavg = evolve(dom, b, fy, C, tv; xs_average = true, quiet...)
+        for n in 0:2
+            @test isapprox(moments(T3, dom, n; atol = 0), moments(Tavg, dom, n; atol = 0);
+                rtol = 1e-12)
+        end
+
+        # even extension: the solution is on the user's grid
+        de = fixture(:ext_dom)
+        Ce = zeros(ComplexF64, length(de.K))
+        Ce[1] = 1
+        Te = evolve(de, fixture(:ext_linear), fixture(:ext_g), Ce, tv; quiet...)
+        @test size(moments(Te, de, 0)) == (length(tv),)
+
+        # atol: values with |θ| < atol are left out, negative ones included
+        θa = zeros(1, nx)
+        θa[1, 1:4] .= (2e-6, 5e-7, -5e-7, -2e-6)
+        @test iszero(moments(θa, dom, 0; atol = 1e-6)[1])  # ±2e-6 cancel exactly
+        @test isapprox(moments(θa, dom, 1; atol = 1e-6)[1],
+            Δx * (2e-6 * dom.x[1] - 2e-6 * dom.x[4]); rtol = 1e-12)
+        @test isapprox(moments(θa, dom, 1; atol = 0)[1],
+            Δx * (2e-6 * dom.x[1] + 5e-7 * dom.x[2] - 5e-7 * dom.x[3] -
+                  2e-6 * dom.x[4]); rtol = 1e-12)
+
+        # argument errors
+        @test_throws ArgumentError moments(T1, dom, 0; dims = :y)
+        @test_throws ArgumentError moments(T1, dom, -1)
+        @test_throws DimensionMismatch moments(T1[:, 1:(end - 1), :], dom, 0)
+        @test_throws DimensionMismatch moments(T1[:, :, 1:(end - 1)], dom, 0)
+        @test_throws DimensionMismatch moments(θg[:, 1:(end - 1)], dom, 0)
+        @test_throws MethodError moments(T1, fixture(:square_rd), 0)
     end
 end

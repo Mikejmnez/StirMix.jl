@@ -27,6 +27,12 @@ evolve(::StirMix.RotatedDomain, ::StirMix.SpectralBasis, ::Union{Vector{Float64}
 renewing_flows
 ```
 
+## Diagnostics
+
+```@docs
+moments
+```
+
 ## Types
 
 ```@docs
