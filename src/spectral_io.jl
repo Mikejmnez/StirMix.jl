@@ -2,7 +2,7 @@ const _SPECTRAL_DATA_SCHEMA_VERSION = 1
 
 # Meaning of `domain_L` in a saved basis.
 const _X_PERIOD_CONVENTION = "aspect_ratio"
-const _SPECTRAL_IO_MODES = (:compute, :read, :write, :refresh)
+const _SPECTRAL_IO_MODES = (:compute, :read, :write)
 
 # `meta/kind` tells a single basis (`shear_basis`) from a set of bases
 # (`shear_iter_bases`); both use the layout of `_write_pooled_file`.
@@ -15,7 +15,7 @@ const _BASES_SET_KIND = "basis_set"
 Normalize the local spectral-data I/O options used by `shear_basis`.
 
 `spectral_io` may be a `Symbol` or string-like value and must normalize to one
-of `:compute`, `:read`, `:write`, or `:refresh`. A filename is required for all
+of `:compute`, `:read`, or `:write`. A filename is required for all
 modes except `:compute`. This helper validates the option shape only; it does
 not check whether a file exists or whether stored metadata matches the current
 call.

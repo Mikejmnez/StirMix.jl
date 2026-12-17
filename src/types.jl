@@ -109,7 +109,7 @@ end
     SavedBasis
 
 A spectral basis that lives in a file. `compute_basis(...; filename, spectral_io =
-:write)` (or `:refresh`) returns it in place of a [`SpectralBasis`](@ref), so that the
+:write)` returns it in place of a [`SpectralBasis`](@ref), so that the
 eigenpairs are not held in memory. [`evolve`](@ref) and
 [`renewing_flows`](@ref) load the basis from the file when they are called;
 [`load_basis`](@ref) loads it into memory once.
