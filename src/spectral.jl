@@ -621,7 +621,7 @@ When `filename` is provided, `spectral_io` controls local spectral-data I/O:
 [`SavedBasis`](@ref) that refers to the file: each chunk of
 `sweep_chunk_size` wavenumbers (default `4 × Threads.nthreads()` under these modes) is
 written as soon as it is solved and then released. The file appears at `filename`
-only once it is complete. Files written before schema 3 are rejected on read.
+only once it is complete. Files with another schema version are rejected on read.
 
 `:read` builds no basis, but first checks that the file was written for this call.
 It must match `Pe` (sign included), `Ns`, the domain (`L`, `M`, `Nx`, `Ny`),

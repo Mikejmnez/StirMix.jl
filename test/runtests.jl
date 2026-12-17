@@ -1824,9 +1824,10 @@ include("fixtures.jl")
                   1e-12
         end
 
-        # saved bases from before the fix (schema 1) are rejected on read
+        # saved bases with another schema version, or without a file kind, are
+        # rejected on read
         mktempdir() do tmp
-            path = joinpath(tmp, "schema1.jld2")
+            path = joinpath(tmp, "other_schema.jld2")
             d8 = domain(1, 1, 8, 16)
             compute_basis(:linear, 1.0, d8, 10; show_progress = false,
                 filename = path, spectral_io = :write)
@@ -1834,10 +1835,19 @@ include("fixtures.jl")
                 spectral_io = :read) isa StirMix.SpectralBasis
             jldopen(path, "a+") do f
                 delete!(f, "meta/schema_version")
-                f["meta/schema_version"] = 1
+                f["meta/schema_version"] = 2
             end
-            @test_throws ArgumentError compute_basis(:linear, 1.0, d8, 10;
-                filename = path, spectral_io = :read)
+            function read_linear()
+                compute_basis(:linear, 1.0, d8, 10;
+                    filename = path, spectral_io = :read)
+            end
+            @test rejects(read_linear, "schema version 2", "recompute")
+            jldopen(path, "a+") do f
+                delete!(f, "meta/schema_version")
+                f["meta/schema_version"] = 1
+                delete!(f, "meta/kind")
+            end
+            @test rejects(read_linear, "meta/kind")
         end
     end
 
@@ -2036,7 +2046,7 @@ include("fixtures.jl")
             # the set file holds one pool entry per distinct key, and level maps
             jldopen(joinpath(tmp, "set-nothing.jld2"), "r") do f
                 @test f["meta/kind"] == "basis_set"
-                @test f["meta/schema_version"] == 3
+                @test f["meta/schema_version"] == 1
                 @test length(f["pool/keys"]) == nkeys
                 @test count(k -> all(isdigit, k), keys(f["pool"])) == nkeys
                 @test f["level/000001/map"] == zeros(Int, nk)
@@ -2077,7 +2087,7 @@ include("fixtures.jl")
             end
             @test readdir(tmp) == before
 
-            # a missing pool entry, and a file from before schema 3, are rejected
+            # a missing pool entry, and a file with another schema version, are rejected
             p1 = joinpath(tmp, "single-1.jld2")
             jldopen(p1, "a+") do f
                 delete!(f, "pool/000001/Ak")
@@ -2086,12 +2096,12 @@ include("fixtures.jl")
             ps = joinpath(tmp, "set-1.jld2")
             jldopen(ps, "a+") do f
                 delete!(f, "meta/schema_version")
-                f["meta/schema_version"] = 2
+                f["meta/schema_version"] = 3
             end
             @test rejects(
                 () -> compute_basis(:cos, Pe_s, dom, ft, Ns; nt = nt, filename = ps,
                     spectral_io = :read, kw...),
-                "schema version 2", "recompute")
+                "schema version 3", "recompute")
         end
     end
 
