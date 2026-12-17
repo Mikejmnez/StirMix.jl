@@ -1,4 +1,4 @@
-const _SPECTRAL_DATA_SCHEMA_VERSION = 3
+const _SPECTRAL_DATA_SCHEMA_VERSION = 1
 
 # Meaning of `domain_L` in a saved basis.
 const _X_PERIOD_CONVENTION = "aspect_ratio"
@@ -242,8 +242,8 @@ function _write_call_meta!(f, meta)
     return nothing
 end
 
-# Rejects files written before the aspect-ratio convention or before the current
-# schema. Shared by the single-basis and the set readers.
+# Rejects files written before the aspect-ratio convention or with another schema
+# version. Shared by the single-basis and the set readers.
 function _check_spectral_file_version(f, path::AbstractString)
     convention = haskey(f, "meta/x_period_convention") ?
                  String(f["meta/x_period_convention"]) : nothing
@@ -252,10 +252,10 @@ function _check_spectral_file_version(f, path::AbstractString)
         "became the aspect ratio (x period 2πL); recompute it with " *
         "spectral_io = :write"))
     schema = Int(_require_spectral_key(f, "meta/schema_version"))
-    schema ≥ _SPECTRAL_DATA_SCHEMA_VERSION || throw(ArgumentError(
+    schema == _SPECTRAL_DATA_SCHEMA_VERSION || throw(ArgumentError(
         "spectral data in $path has schema version $schema; this version of " *
-        "StirMix reads schema $(_SPECTRAL_DATA_SCHEMA_VERSION) (one stored entry per " *
-        "distinct q); recompute it with spectral_io = :write"))
+        "StirMix reads schema version $(_SPECTRAL_DATA_SCHEMA_VERSION); recompute it " *
+        "with spectral_io = :write"))
     return nothing
 end
 
@@ -447,7 +447,7 @@ function _write_pooled_file(solve!, path::AbstractString, meta;
     return run_id
 end
 
-# Level `k` of an open schema-3 file. `cache` maps a pool key to its loaded entry, so
+# Level `k` of an open file. `cache` maps a pool key to its loaded entry, so
 # levels read with the same cache share the objects of a shared q, as `:compute` does.
 function _read_pooled_level(f, k::Integer, β0, β; cache::AbstractDict = Dict{Int, Any}())
     lw = Int(_require_spectral_key(f, "meta/level_key_width"))
