@@ -195,7 +195,7 @@ include("fixtures.jl")
             show_progress = false,
             compute_odd = true,
             filename = odd_path,
-            spectral_io = :refresh))
+            spectral_io = :write))
         @test isfile(odd_path)
         odd_meta = StirMix.open_metadata(odd_path)
         @test odd_meta.compute_odd === true
@@ -241,6 +241,8 @@ include("fixtures.jl")
         @test_throws ArgumentError StirMix._normalize_spectral_io(nothing, :read)
         @test_throws ArgumentError StirMix._normalize_spectral_io("", :read)
         @test_throws ArgumentError StirMix._normalize_spectral_io(10, :read)
+        @test rejects(() -> StirMix._normalize_spectral_io("basis.jld2", :refresh),
+            "spectral_io must be one of")
         # the behavior below is not yet supported
         @test_throws ArgumentError StirMix._normalize_spectral_io("basis.jld2", :reuse)
 
