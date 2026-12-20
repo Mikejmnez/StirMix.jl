@@ -38,13 +38,15 @@ Pe = 100
 Nx, Ny = 2000, 500
 L, M = 2, 1
 Ns = 150
-dom = domain(L, M, Nx, Ny);
-σ2_0 = 1/100
 
-time = range(0; step=0.015, length = 100)
+dom = domain(L, M, Nx, Ny)
+σ2_0 = 1/100
 g_uni = ones(Float64,length(dom.y))
 f = @. 1*exp(-(((dom.x)/(sqrt(2*σ2_0))).^2))
-T0 = g_uni * transpose(f);
 
+T0 = g_uni * transpose(f)
+time = range(0; step=0.015, length = 100)
+
+basis = compute_basis(:cos, Pe, dom, 150);
 Tc = evolve(dom, basis, T0, time);
 ```
